@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Builds the "MATBridge" virtual audio device: BlackHole v0.7.3 (GPL-3.0, github.com/ExistentialAudio/BlackHole)
-# with 6 channels at 48/96/192 kHz (MATBridge runs it at its --rate, 48 kHz by default), and
+# with 16 channels (enough for 9.1.6; Sources/CTrueHD/include/formats.h) at 48/96/192 kHz (MATBridge runs it at its
+# --rate, 48 kHz by default), and
 # driver/reported-output-latency.patch, which makes the device tell apps
 # how late its audio is actually heard (so video players delay the picture to match), without adding any delay,
 # driver/shared-memory-mix.patch, which publishes the output mix in shared memory (Sources/CTrueHD/
@@ -62,7 +63,7 @@ xcodebuild -quiet \
   kPlugIn_BundleID=\"'$bundle'\"
   kPlugIn_Icon=\"BlackHole.icns\"
   kManufacturer_Name=\"MATBridge\"
-  kNumber_Of_Channels=6
+  kNumber_Of_Channels=16
   kSampleRates=48000,96000,192000
   kReported_Output_Latency_Us='$latency_us
 
@@ -75,4 +76,4 @@ else
   codesign --force --options runtime --timestamp --sign "$identity" "$root/MATBridge.driver"
 fi
 codesign --verify --strict --verbose=1 "$root/MATBridge.driver"
-echo "built $root/MATBridge.driver (6ch, reports ${latency_ms} ms output latency, signed: $identity)"
+echo "built $root/MATBridge.driver (16ch, reports ${latency_ms} ms output latency, signed: $identity)"

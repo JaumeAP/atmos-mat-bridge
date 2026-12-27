@@ -100,8 +100,7 @@ final class TVSender {
 final class Capture {
     let dev: AudioObjectID
     private let shm: OpaquePointer
-    private let offsets: [Int]       // source channel for FL FR FC LFE SL SR within a ring frame
-    private let channels: Int        // channels per ring frame
+    private let fold: Fold
     private var procID: AudioDeviceIOProcID?
     private let scratchFrames = 2048
     private let floats: UnsafeMutablePointer<Float32>
@@ -114,8 +113,8 @@ final class Capture {
         CA.device(uid: deviceUID).flatMap { CA.channelCount($0, kAudioObjectPropertyScopeOutput) > 0 ? $0 : nil }
     }
 
-    /// - Parameter channels: source channel index (0-based) for FL FR FC LFE SL SR.
-    init(dev: AudioObjectID, channels: [Int]) throws {
+    /// - Parameter sources: source channel index (0-based) for each channel of the format.
+    init(dev: AudioObjectID, format: UnsafePointer<thb_format>, sources: [Int]) throws {
         self.dev = dev
         var err = [CChar](repeating: 0, count: 256)
         var h = thb_shm_open(&err, 256)
@@ -126,10 +125,8 @@ final class Capture {
         }
         guard let h else { throw ConfigError("virtual device: \(String(cString: err))") }
         let ch = Int(thb_shm_channels(h))
-        guard let mx = channels.max(), mx < ch else {
-            thb_shm_close(h); throw ConfigError("the shared mix has \(ch) channels; need channel \((channels.max() ?? 0) + 1)")
-        }
-        shm = h; offsets = channels; self.channels = ch
+        do { fold = try Fold(format, sources: sources, channels: ch, maxFrames: scratchFrames) } catch { thb_shm_close(h); throw error }
+        shm = h
         floats = .allocate(capacity: scratchFrames * ch)
         scratch = .allocate(capacity: scratchFrames * encChannels)
     }
@@ -138,10 +135,10 @@ final class Capture {
     func start(pipeline: Pipeline) throws {
         // Small IO buffer = less latency and jitter; ~5 ms.
         CA.setU32(dev, kAudioDevicePropertyBufferFrameSize, UInt32(max(128, pipeline.rate / 200)))
-        let shm = self.shm, offsets = self.offsets, ch = channels, floats = self.floats, scratch = self.scratch, sf = scratchFrames
+        let shm = self.shm, fold = self.fold, floats = self.floats, scratch = self.scratch
         var st = AudioDeviceCreateIOProcIDWithBlock(&procID, dev, nil) { _, _, _, out, _ in
             Capture.silence(out)
-            pipeline.pull(shm, offsets: offsets, channels: ch, floats: floats, scratch: scratch, scratchFrames: sf)
+            pipeline.pull(shm, fold: fold, floats: floats, scratch: scratch)
         }
         guard st == noErr, let proc = procID else { throw ConfigError("capture IOProc create failed (\(st))") }
         st = Capture.disableInputStreams(dev, proc)

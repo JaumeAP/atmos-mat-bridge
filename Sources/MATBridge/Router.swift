@@ -57,9 +57,8 @@ enum DolbyFormats {
 final class Router: @unchecked Sendable {
     private let src: AudioObjectID
     private let tv: AudioObjectID?
-    private let offsets: [Int]          // source channel for FL FR FC LFE SL SR
+    private let fold: Fold              // the format -> 5.1
     private let shm: OpaquePointer
-    private let channels: Int
     private var unit: AudioUnit?
     private(set) var dest: AudioObjectID = 0
     private(set) var rate = 0.0
@@ -80,14 +79,12 @@ final class Router: @unchecked Sendable {
     /// converters show as a black screen). With the fallback (no log), the TV is free for Music's whole stereo tracks.
     private let tvWhenFree: () -> Bool
 
-    init(src: AudioObjectID, tv: AudioObjectID?, offsets: [Int], tvWhenFree: @escaping () -> Bool) throws {
-        self.src = src; self.tv = tv; self.offsets = offsets; self.tvWhenFree = tvWhenFree
+    init(src: AudioObjectID, tv: AudioObjectID?, format: UnsafePointer<thb_format>, sources: [Int], tvWhenFree: @escaping () -> Bool) throws {
+        self.src = src; self.tv = tv; self.tvWhenFree = tvWhenFree
         var err = [CChar](repeating: 0, count: 256)
         guard let h = thb_shm_open(&err, 256) else { throw ConfigError("virtual device: \(String(cString: err))") }
-        channels = Int(thb_shm_channels(h))
-        guard let mx = offsets.max(), mx < channels, offsets.count == 6 else {
-            thb_shm_close(h); throw ConfigError("the shared mix has \(channels) channels; need channel \((offsets.max() ?? 0) + 1)")
-        }
+        let channels = Int(thb_shm_channels(h))
+        do { fold = try Fold(format, sources: sources, channels: channels, maxFrames: scratchFrames) } catch { thb_shm_close(h); throw error }
         shm = h
         ring = thb_ring_create(192000 * 2 * 4)!   // 1 s at 192 kHz
         floats = .allocate(capacity: scratchFrames * channels)
@@ -207,20 +204,20 @@ final class Router: @unchecked Sendable {
         if got < n { (out + got * 2).update(repeating: 0, count: (n - got) * 2) }
     }
 
-    /// Moves new frames from the driver's shared mix into the stereo ring, folding 5.1 down to stereo.
+    /// Moves new frames from the driver's shared mix into the stereo ring, folded to 5.1 and then to stereo.
     private func pull() {
         var lost: Int64 = 0
-        let fl = offsets[0], fr = offsets[1], fc = offsets[2], sl = offsets[4], sr = offsets[5], ch = channels
         let k: Float32 = 0.70710678
         while true {
             let n = Int(thb_shm_read(shm, floats, Int32(scratchFrames), &lost))
             if n == 0 { break }
             pulled.add(Int64(n), ordering: .relaxed)
+            let folded = fold.apply(floats, n)
             for i in 0..<n {
-                let f = floats + i * ch
-                let c = f[fc] * k
-                stereo[2 * i] = max(-1, min(1, f[fl] + c + f[sl] * k))
-                stereo[2 * i + 1] = max(-1, min(1, f[fr] + c + f[sr] * k))
+                let f = folded + i * encChannels   // FL FR FC LFE SL SR
+                let c = f[2] * k
+                stereo[2 * i] = max(-1, min(1, f[0] + c + f[4] * k))
+                stereo[2 * i + 1] = max(-1, min(1, f[1] + c + f[5] * k))
             }
             _ = thb_ring_write_all(ring, stereo, n * 8)  // full ring (output stopped): drop
         }

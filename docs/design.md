@@ -5,7 +5,7 @@ how it lets Apple Music pass Dolby Atmos through. Both are described here with t
 
 # Getting the system mix to MATBridge
 
-Apps play to the MATBridge virtual device. MATBridge needs that mix, all six channels and bit for bit, on the
+Apps play to the MATBridge virtual device. MATBridge needs that mix, all 16 channels and bit for bit, on the
 device's own clock. It must not count as recording: macOS treats any process running audio input as microphone use.
 That means a permanent orange indicator in the menu bar and a Microphone permission prompt, both wrong for a program
 that never touches a microphone.
@@ -45,7 +45,7 @@ as the default input when no microphone is attached.
 ## The shared mix
 
 **Driver.** The driver already receives the full system mix in `WriteMix`. It copies that buffer into a POSIX
-shared-memory ring, `/io.ruiying.MATBridge`, applying the device's mute and volume. The ring holds 65 536 frames × 6
+shared-memory ring, `/io.ruiying.MATBridge`, applying the device's mute and volume. The ring holds 65 536 frames × 16
 channels of Float32, indexed by device sample time. Its header holds:
 - `writeEnd`, release-stored after the data;
 - an `epoch` that is bumped whenever the device clock restarts;
@@ -119,7 +119,7 @@ read through a private aggregate device, has these drawbacks:
   for another.
 - **More latency:** the aggregate device adds its own buffer and safety offset.
 - **More lifecycle handling:** the aggregate device has to be re-created after coreaudiod restarts.
-- **Nothing saved:** the virtual device is still needed, because apps must see a 6-channel system output that
+- **Nothing saved:** the virtual device is still needed, because the render must see a 16-channel output that
   reports the real latency.
 
 Taps were not tried, to avoid granting System Audio Recording permission for an experiment; Apple documents both the

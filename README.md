@@ -1,15 +1,30 @@
 <img src="icon/matbridge.svg" alt="MATBridge icon" width="96">
 
-# MATBridge
+# atmos-mat-bridge
 
-MATBridge sends **all of your Mac's audio** to an HDMI TV, receiver or soundbar as **lossless Dolby TrueHD 5.1**, packed in Dolby MAT, and lets Apple Music send **Dolby Atmos** to the same device. It solves two problems that macOS has with HDMI audio:
+A virtual audio device for macOS that takes the output of a render in **5.1.2, 7.1.2, 9.1, 7.1.4 or 9.1.6** and sends it live to an HDMI receiver as a Dolby MAT bitstream. It is derived from [MATBridge](https://github.com/robertying/MATBridge) by Rui Ying ([NOTICE.md](NOTICE.md)); the program and the device keep the name MATBridge, and installing this driver replaces the original one.
 
-1. **Scrambled multichannel PCM.** Some Macs send multichannel PCM over HDMI with the channels on the wrong speakers, often in a different order every time the HDMI audio link restarts. Bitstream formats (Dolby Digital, Dolby Digital Plus, TrueHD) arrive intact, because the receiver decodes them and puts each channel on the right speaker itself. MATBridge turns everything into a bitstream: apps play to a virtual 5.1 device, and a background process encodes that audio live to TrueHD and sends it bit-exact to the HDMI output.
-2. **No Dolby Atmos from Apple Music through USB-C hubs and adapters.** Many USB-C hubs make their HDMI port from DisplayPort. macOS then sees the TV as a DisplayPort device, and Apple Music only passes Dolby Atmos through to devices it sees as HDMI, so it decodes Atmos itself instead. MATBridge's virtual device reports itself as HDMI and lists the TV's Dolby formats, so Music passes Atmos through to the TV again. MATBridge steps aside for those tracks and takes the output back afterwards.
+> **Status: experimental, and no Dolby Atmos yet.** The device and the capture carry all the channels, and every channel has its fixed speaker position, but the encoder is FFmpeg's TrueHD encoder, which stops at 5.1. So today the render is **folded down to TrueHD 5.1** and the receiver shows Dolby TrueHD, not Atmos. What is missing is an encoder that writes the channels as Atmos objects at those positions.
+>
+> It changes system audio settings and takes the HDMI output exclusively. Every change is undone when it stops or crashes, and `MATBridge recover` undoes it by hand.
 
-It's also useful without either problem if you want lossless 5.1 from every app, not just the few players that can bitstream.
+## Render formats
 
-> **Status: experimental.** It changes system audio settings and takes your HDMI output exclusively, but every change is undone when it stops or crashes, and `MATBridge recover` undoes it by hand. Please report what happens on your hardware.
+Choose the format with `--format` (default `7.1.4`). The render's channels go to the device's channels in this order:
+
+| Format | Channels | Order |
+|---|---|---|
+| `5.1.2` | 8 | L R C LFE Ls Rs Tsl Tsr |
+| `7.1.2` | 10 | L R C LFE Ls Rs Lb Rb Tsl Tsr |
+| `9.1` | 10 | L R C LFE Ls Rs Lb Rb Lw Rw |
+| `7.1.4` | 12 | L R C LFE Ls Rs Lb Rb Tfl Tfr Tbl Tbr |
+| `9.1.6` | 16 | L R C LFE Ls Rs Lb Rb Lw Rw Tfl Tfr Tsl Tsr Tbl Tbr |
+
+Lb Rb are the rear surrounds, Lw Rw the wides, Tfl Tfr the front heights, Tsl Tsr the middle ones and Tbl Tbr the rear ones. If the render plays them in another order, give the order with `--channel-map`. Channels go by number: the speaker setup of the device in Audio MIDI Setup is not used.
+
+Each speaker has a fixed position, the one ETSI TS 103 420 gives it. `MATBridge formats` prints them. They have no effect on the sound until there is an object encoder.
+
+**Fold-down to 5.1.** L R C LFE Ls Rs go through bit for bit. Lb Rb and Tbl Tbr are added to Ls Rs at -3 dB; Lw Rw and Tfl Tfr to L R at -3 dB; Tsl Tsr half to L R and half to Ls Rs (-6 dB each). There is no limiter: a loud mix can clip.
 
 ## Requirements
 
@@ -58,13 +73,13 @@ It's also useful without either problem if you want lossless 5.1 from every app,
 ## How it works
 
 ```
-apps ──► "MATBridge" virtual device (6 ch, the system output; reports the real latency to apps)
+apps ──► "MATBridge" virtual device (16 ch, the system output; reports the real latency to apps)
             │ output mix, Float32, published by the driver in shared memory
             ▼
    capture ─► PCM ring ─► encoder thread ─────────────────────► MAT ring ─► HDMI output
-   (6 channels,           drift control (drop/repeat single      (61 440-byte   (exclusive "hog" mode,
-    mapped by the          frames) → libavcodec "truehd"          bursts,        physical format 'mtct':
-    speaker layout)        → libavformat "spdif" (MAT framing)    20 ms each)    2ch 16-bit 768 kHz, raw bytes)
+   (the format's          drift control (drop/repeat single      (61 440-byte   (exclusive "hog" mode,
+    channels, folded       frames) → libavcodec "truehd"          bursts,        physical format 'mtct':
+    down to 5.1)           → libavformat "spdif" (MAT framing)    20 ms each)    2ch 16-bit 768 kHz, raw bytes)
 ```
 
 - **Capture.** The MATBridge driver copies every output mix it receives into a POSIX shared-memory ring, and MATBridge reads that ring from an IOProc on the device. The IOProc keeps the device running and wakes MATBridge once per ~5 ms IO cycle. The device has no input side, so neither MATBridge nor the apps playing to it count as recording: no microphone indicator, no permission prompt. [docs/design.md](docs/design.md#getting-the-system-mix-to-matbridge) explains why, and compares the alternatives.
@@ -72,7 +87,7 @@ apps ──► "MATBridge" virtual device (6 ch, the system output; reports the 
 - **Sender.** The HDMI output is opened exclusively ("hog mode") with mixing off and the Dolby MAT format set, then fed raw bytes. When it stops, everything is put back. On an underrun the output gets a pre-encoded *silent* MAT burst instead of nothing, so the receiver stays locked rather than clicking while it re-syncs.
 - **Clock drift.** The virtual device and the HDMI output run on different clocks. The difference is absorbed by dropping or repeating single samples before encoding, under a proportional controller capped at ±1000 ppm. In practice that's a few hundred samples while it settles after start, then close to none. This is the only place samples are changed.
 - **Real-time.** The capture and output callbacks don't allocate memory or take locks. The encoder thread runs with real-time scheduling and joins the audio device's IO workgroup.
-- **Virtual device.** It's [BlackHole](https://github.com/ExistentialAudio/BlackHole) v0.7.3, built with 6 output channels (no input side) at 48, 96 and 192 kHz, plus three small patches: `driver/reported-output-latency.patch`, described under [Latency and lip sync](#latency-and-lip-sync); `driver/shared-memory-mix.patch`, which publishes the mix for capture (layout in `Sources/CTrueHD/matbridge_shm.h`); and `driver/hdmi-passthrough.patch`, which makes it report HDMI and list the TV's Dolby formats (see [Apple Music hand-off](#apple-music-hand-off)). Its speaker layout defaults to L R C LFE Ls Rs; MATBridge reads it and maps channels by speaker, not by number.
+- **Virtual device.** It's [BlackHole](https://github.com/ExistentialAudio/BlackHole) v0.7.3, built with 16 output channels (no input side) at 48, 96 and 192 kHz, plus three small patches: `driver/reported-output-latency.patch`, described under [Latency and lip sync](#latency-and-lip-sync); `driver/shared-memory-mix.patch`, which publishes the mix for capture (layout in `Sources/CTrueHD/matbridge_shm.h`); and `driver/hdmi-passthrough.patch`, which makes it report HDMI and list the TV's Dolby formats (see [Apple Music hand-off](#apple-music-hand-off)).
 
 ## Apple Music hand-off
 
@@ -141,15 +156,17 @@ MATBridge <command> [options]
   recover    restore the HDMI output and the system output; safe to run any time
   status     show the HDMI output, virtual device, shared mix and saved state
   devices    list audio devices; marks outputs that accept Dolby MAT
+  formats    list the render formats, with the speaker and the position of every channel
 
   --tv NAME / --tv-uid UID         HDMI output (default: the one used last time, else the first that accepts Dolby MAT)
   --codec truehd|ac3               TrueHD in MAT (default, lossless) or Dolby Digital 5.1 at 640 kb/s (48 kHz only)
+  --format F                       5.1.2, 7.1.2, 9.1, 7.1.4 (default) or 9.1.6
   --rate 48000|96000|192000        TrueHD sample rate (MAT runs at 768 kHz on the wire either way)
   --target-ms MS                   pipeline buffer (default 70)
   --no-music-handoff               keep the output while Apple Music plays
   --handoff-delay S                wait after Music pauses or lets go before taking the output back (default 0.5)
   --no-default-output              never change the system output
-  --channel-map a,b,c,d,e,f        0-based source channels for FL FR FC LFE SL SR (default: from the speaker layout)
+  --channel-map a,b,...            0-based source channel for each channel of the format (default: 0,1,2,...)
   --test-file PATH                 loop a raw s32le 6-channel file instead of capturing
   --stats-interval S               seconds between stats lines in the log (default 60)
   --mute, --no-realtime            diagnostics
@@ -164,7 +181,7 @@ MATBridge <command> [options]
 - **Silence, and you can't tell where it starts.** Each stats line in the log begins with how loud the mix sent to the output was since the last line (`sound peak … dBFS, audible …%`). Sound there but none from the receiver means the problem is after MATBridge.
 - **The receiver or soundbar restarts by itself.** Try `--codec ac3` for a while (`scripts/install.sh --codec ac3`). If the restarts stop, the TrueHD stream is the trigger; please report it.
 - **Short gaps in the sound.** The log counts underruns. Try a larger `--target-ms`, then rebuild the driver with the new total.
-- **Channels on the wrong speakers.** Run the channel test from the quick start. If that's wrong too, open Audio MIDI Setup → MATBridge → Configure Speakers and check that channels 1–6 are L R C LFE Ls Rs. Leave the TV's own speaker setup alone.
+- **Channels on the wrong speakers.** Run the channel test from the quick start. If that is right, check that `--format` matches the render and that the render plays its channels in the order `MATBridge formats` lists.
 - **Apps (for example Chrome) ask for the microphone before they play.** The installed MATBridge device still has an input side (it was built before `kDevice_HasInput=false`), and macOS checks microphone access for every app that plays to a device with inputs. `MATBridge devices` shows `in  6` for it. Rebuild and reinstall the driver (`scripts/build-driver.sh`, `scripts/install-driver.sh`).
 - **No sound after quitting MATBridge.** The system output may still be the MATBridge device. Run `MATBridge recover`, or pick another output in Control Center.
 
@@ -172,7 +189,7 @@ When reporting a problem, include the output of `MATBridge devices` and `MATBrid
 
 ## Known limits
 
-- **5.1 only.** FFmpeg's TrueHD encoder supports up to 5.1. There's no 7.1 and no Atmos for system audio; macOS downmixes 7.1 to 5.1.
+- **The bitstream is 5.1.** FFmpeg's TrueHD encoder supports up to 5.1, so every format is folded down to it (see [Render formats](#render-formats)). There is no Atmos yet.
 - **48 kHz family only.** MAT runs at 768 kHz, so 44.1 kHz sources are resampled to 48 kHz by macOS. That includes Apple Music's lossless and hi-res stereo tracks: Music on macOS never changes the output's sample rate, so they play at the device's 48 kHz.
 - **The Atmos hand-off reads Music's log text**, which Apple can change in any update. If it stops matching, Atmos tracks play as decoded 5.1 TrueHD instead of Atmos. Switching between TrueHD and Atmos also makes the receiver re-lock, which mutes it for a moment.
 - **The MATBridge device calls itself HDMI and lists Dolby formats**, so other apps may offer Dolby passthrough to it. Selecting one of those formats is refused, and they play PCM as usual.
@@ -193,30 +210,32 @@ scripts/uninstall.sh
 sudo rm -rf /Library/Audio/Plug-Ins/HAL/MATBridge.driver && sudo killall AirPlayXPCHelper coreaudiod
 ```
 
-The first removes the login item and the installed app, and restores the HDMI output and the system output. The second removes the virtual device; its 1.5 MB shared-memory ring goes away at the next restart. The saved state and the log stay behind in `~/Library/Application Support/MATBridge` and `~/Library/Logs/MATBridge.log`; delete them if you like.
+The first removes the login item and the installed app, and restores the HDMI output and the system output. The second removes the virtual device; its 4 MB shared-memory ring goes away at the next restart. The saved state and the log stay behind in `~/Library/Application Support/MATBridge` and `~/Library/Logs/MATBridge.log`; delete them if you like.
 
 ## Tested setup
 
-Mac Studio (M5 Max), macOS 27.2, FFmpeg 9.0.2, LG TV with eARC → 5.1.2 soundbar. Connected both through the Mac's HDMI port and through a USB-C hub whose HDMI port is DisplayPort-based (a Synaptics converter; macOS reports the TV as DisplayPort). Apple Music Atmos passthrough was checked on the hub.
+Of the original MATBridge, by its author; the 16-channel device has not been tested on this setup. Mac Studio (M5 Max), macOS 27.2, FFmpeg 9.0.2, LG TV with eARC → 5.1.2 soundbar. Connected both through the Mac's HDMI port and through a USB-C hub whose HDMI port is DisplayPort-based (a Synaptics converter; macOS reports the TV as DisplayPort). Apple Music Atmos passthrough was checked on the hub.
 
 ## Repository layout
 
 ```
 LICENSE                  GPL-3.0
 Sources/CTrueHD/         C: lock-free ring buffer, TrueHD encoder + MAT burst assembly (libavcodec/libavformat),
-                         IO-workgroup helper, reader for the driver's shared mix (matbridge_shm.h: the layout
+                         the render formats and their fold-down (formats.h), IO-workgroup helper, reader for the driver's shared mix (matbridge_shm.h: the layout
                          shared with the driver)
 Sources/MATBridge/       Swift: CoreAudio helpers, capture, HDMI sender, pipeline, supervisor, Apple Music hand-off
                          (Bridge, MusicLog, Router), recovery
 docs/design.md           how the system mix reaches MATBridge, how Apple Music's Atmos passthrough works, and the
                          alternatives that were measured
 driver/                  patches for the virtual device (BlackHole v0.7.3 is downloaded at build time)
-scripts/                 build-driver, install-driver, install, uninstall, make-channel-test
+scripts/                 build-driver, install-driver, install, uninstall, make-channel-test, test
+Tests/                   tests of the portable C code; run them with scripts/test.sh
 prototype/bitsend.swift  the original proof of concept: plays a pre-encoded IEC 61937 file bit-exact
 ```
 
 ## Credits and trademarks
 
+- Derived from [MATBridge](https://github.com/robertying/MATBridge) by Rui Ying (GPL-3.0).
 - Encoding by [FFmpeg](https://ffmpeg.org) (libavcodec `truehd`, libavformat `spdif`).
 - The virtual device is built from [BlackHole](https://github.com/ExistentialAudio/BlackHole) by Existential Audio (GPL-3.0).
 - Dolby, Dolby TrueHD, Dolby Atmos and Dolby MAT are trademarks of Dolby Laboratories. This project is not affiliated with or endorsed by Dolby.
