@@ -23,7 +23,7 @@ struct Config {
     var musicHandoff = true
     var handoffDelay = 0.5            // seconds after Music pauses/stops or releases the TV before taking it back
     var manageDefaultOutput = true
-    var format: UnsafePointer<thb_format> = thb_format_named("7.1.4")  // what the render plays into the virtual device
+    var format: UnsafePointer<thb_format> = thb_format_named("7.1.4")!  // what the render plays into the virtual device
     var channelMap: [Int]? = nil      // source channel index for each channel of the format
     var testFile: String? = nil       // raw s32le 6ch file instead of capture (loops)
     var mute = false                  // diagnostics: capture and encode digital silence
@@ -115,7 +115,7 @@ func listFormats() {
         i += 1
         print("\(formatName(f)): \(f.pointee.channels) channels")
         for c in 0..<f.pointee.channels {
-            let s = thb_format_speaker(f, c)!.pointee
+            let s = thb_format_speaker(f, c).pointee
             print(String(format: "  %2d  %@  x %+.3f  y %+.3f  z %+.3f", Int(c) + 1, String(cString: s.name).padding(toLength: 3, withPad: " ", startingAt: 0), s.x, s.y, s.z))
         }
     }

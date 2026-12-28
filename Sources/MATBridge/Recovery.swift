@@ -85,11 +85,11 @@ enum Recovery {
             print("Source:  '\(CA.name(src))' uid \(CA.uid(src)), \(Int(CA.f64(src, kAudioDevicePropertyNominalSampleRate) ?? 0)) Hz, speaker layout: \(labels)")
             print("         Dolby formats listed for Apple Music: \(DolbyFormats.listed(src).map { $0.isEmpty ? "none (no TV, or MATBridge not running yet)" : $0.joined(separator: " ") } ?? "not supported by this driver build (rebuild it)")")
         } else { print("Source:  not found — is the MATBridge driver installed? (scripts/build-driver.sh, scripts/install-driver.sh)") }
-        var err = [CChar](repeating: 0, count: 256)
-        if let h = thb_shm_open(&err, 256) {
+        let mix = openRing()
+        if let h = mix.ring {
             print("Shared mix: \(thb_shm_channels(h)) ch, \(thb_shm_rate(h)) Hz, \(thb_shm_writes(h)) writes so far")
             thb_shm_close(h)
-        } else { print("Shared mix: \(String(cString: err))") }
+        } else { print("Shared mix: \(mix.error)") }
         if let d = CA.defaultOutput() { print("Default output: '\(CA.name(d))'") }
         if let saved { print("Saved state: TV original format \(CA.describe(saved.format)), last worker pid \(saved.workerPID)\(CA.pidAlive(saved.workerPID) ? " (running)" : ""), TV \(saved.dirty == true ? "possibly still changed by the bridge" : "restored")") }
     }

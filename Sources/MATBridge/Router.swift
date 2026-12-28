@@ -78,7 +78,7 @@ final class Router: @unchecked Sendable {
 
     init(src: AudioObjectID, tv: AudioObjectID?, format: UnsafePointer<thb_format>, sources: [Int], tvWhenFree: @escaping () -> Bool) throws {
         self.src = src; self.tv = tv; self.tvWhenFree = tvWhenFree
-        mix = try FoldedMix.open(dev: src, format: format, sources: sources, maxFrames: 4096, retry: false)  // on the main queue
+        mix = try FoldedMix.open(format: format, sources: sources, maxFrames: 4096)  // on the main queue
         ring = thb_ring_create(192000 * 2 * 4)!   // 1 s at 192 kHz
         stereo = .allocate(capacity: mix.maxFrames * 2)
     }
@@ -217,8 +217,7 @@ final class SoundDetector {
     private let count: Int
 
     init?() {
-        var err = [CChar](repeating: 0, count: 256)
-        guard let h = thb_shm_open(&err, 256) else { return nil }
+        guard let h = openRing().ring else { return nil }
         shm = h
         count = frames * Int(thb_shm_channels(h))
         buf = .allocate(capacity: count)

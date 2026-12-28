@@ -6,6 +6,17 @@ import Foundation
 /// Channels of a fold output (FL FR FC LFE SL SR), per frame: what the encoder and the stereo downmix read.
 let foldChannels = Int(THB_FOLD_CHANNELS)
 
+/// One open of the driver's ring: `missing` means there is none (ENOENT), `error` says why `ring` is nil. The caller
+/// closes `ring`.
+typealias Ring = (ring: OpaquePointer?, error: String, missing: Bool)
+
+func openRing() -> Ring {
+    var err = [CChar](repeating: 0, count: 256)
+    let ring = thb_shm_open(&err, 256)
+    let missing = ring == nil && errno == ENOENT
+    return (ring, String(cString: err), missing)
+}
+
 /// Owns an open shared mix and the buffers to read it through: `next` is safe on a real-time thread.
 final class FoldedMix {
     let maxFrames: Int
@@ -16,45 +27,45 @@ final class FoldedMix {
     private let floats: UnsafeMutablePointer<Float32>
     private let out: UnsafeMutablePointer<Float32>   // FL FR FC LFE SL SR
 
-    /// Opens the driver's shared mix on the virtual device `dev` for `format`. With `retry`, a missing ring, or one with
-    /// too few channels, is retried with IO started briefly: the driver creates or replaces the ring when the device's IO
-    /// first starts (after a reboot or coreaudiod restart, nothing may have played yet). Without it the ring is opened once.
+    /// Opens the driver's shared mix once, for `format`. Never blocks: safe on the main queue.
     /// - Parameter sources: source channel index (0-based) for each channel of the format.
-    static func open(dev: AudioObjectID, format: UnsafePointer<thb_format>, sources: [Int], maxFrames: Int, retry: Bool = true) throws -> FoldedMix {
-        let n = Int(format.pointee.channels), needed = (sources.max() ?? 0) + 1
-        guard sources.count == n else { throw ConfigError("\(formatName(format)) needs \(n) channels, not \(sources.count)") }
-        var err = [CChar](repeating: 0, count: 256)
-        var h = thb_shm_open(&err, 256)
-        if retry, needsRetry(h, needed: needed) {
-            let fresh: OpaquePointer?
+    static func open(format: UnsafePointer<thb_format>, sources: [Int], maxFrames: Int) throws -> FoldedMix {
+        let needed = try neededChannels(format, sources)
+        return try FoldedMix(openRing(), format, sources: sources, needed: needed, maxFrames: maxFrames)
+    }
+
+    /// Like `open`, but a missing ring, or one with too few channels, is retried with the IO of the virtual device `dev`
+    /// started briefly: the driver creates or replaces the ring when the device's IO first starts (after a reboot or
+    /// coreaudiod restart, nothing may have played yet). Blocks up to 1 s.
+    static func openStartingIO(dev: AudioObjectID, format: UnsafePointer<thb_format>, sources: [Int], maxFrames: Int) throws -> FoldedMix {
+        let needed = try neededChannels(format, sources)
+        var opened = openRing()
+        if opened.missing || opened.ring.map({ Int(thb_shm_channels($0)) < needed }) == true {
+            if let stale = opened.ring { thb_shm_close(stale) }
             do {
-                fresh = try VirtualDeviceIO.runBriefly(dev) {
-                    guard let new = thb_shm_open(&err, 256) else { return nil }
-                    if Int(thb_shm_channels(new)) >= needed { return new }
-                    thb_shm_close(new)
-                    return nil
+                try DeviceIO.runBriefly(dev) {
+                    guard let ring = openRing().ring else { return false }
+                    defer { thb_shm_close(ring) }
+                    return Int(thb_shm_channels(ring)) >= needed
                 }
             } catch {
-                if let stale = h { thb_shm_close(stale) }
                 throw ConfigError("virtual device: \(error)")
             }
-            if let fresh {
-                if let stale = h { thb_shm_close(stale) }
-                h = fresh
-            }
+            opened = openRing()
         }
-        guard let h else { throw ConfigError("virtual device: \(String(cString: err))") }
-        return try FoldedMix(h, format, sources: sources, needed: needed, maxFrames: maxFrames)
+        return try FoldedMix(opened, format, sources: sources, needed: needed, maxFrames: maxFrames)
     }
 
-    /// True if the ring is missing (ENOENT, read from errno just now) or has fewer channels than `needed`.
-    private static func needsRetry(_ h: OpaquePointer?, needed: Int) -> Bool {
-        guard let h else { return errno == ENOENT }
-        return Int(thb_shm_channels(h)) < needed
+    /// The source channels a ring must have, after checking there is one source per channel of the format.
+    private static func neededChannels(_ format: UnsafePointer<thb_format>, _ sources: [Int]) throws -> Int {
+        let n = Int(format.pointee.channels)
+        guard sources.count == n else { throw ConfigError("\(formatName(format)) needs \(n) channels, not \(sources.count)") }
+        return (sources.max() ?? 0) + 1
     }
 
-    /// Takes over `shm`: closed with this object, or at once if the ring does not hold the channels the format reads.
-    private init(_ shm: OpaquePointer, _ format: UnsafePointer<thb_format>, sources: [Int], needed: Int, maxFrames: Int) throws {
+    /// Takes over the ring: closed with this object, or at once if it does not hold the channels the format reads.
+    private init(_ opened: Ring, _ format: UnsafePointer<thb_format>, sources: [Int], needed: Int, maxFrames: Int) throws {
+        guard let shm = opened.ring else { throw ConfigError("virtual device: \(opened.error)") }
         let channels = Int(thb_shm_channels(shm))
         guard needed <= channels else {
             thb_shm_close(shm)

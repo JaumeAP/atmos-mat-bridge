@@ -11,7 +11,7 @@ and a Swift typecheck against the C header. Nothing was run on a real device.
 3. Cold start: first hand-off before any device IO since boot (no ring). The Router opens without retry and the tick
    retries from Bridge.tick (commit 77552f2). Check: the log shows "router: ..." once, then the Router starts when the
    device starts IO.
-4. Capture open after reboot: the retry starts IO briefly and waits for the ring (FoldedMix.open). Check the time it takes
+4. Capture open after reboot: the retry starts IO briefly and waits for the ring (FoldedMix.openStartingIO). Check the time it takes
    and that the ring gets 16 channels.
 5. Default channel mapping: the order of the device's channels against Audio MIDI Setup. The map is now 0,1,2,... with no
    log line (deferred). Check that a reordered device is not routed silently for the user's setup.

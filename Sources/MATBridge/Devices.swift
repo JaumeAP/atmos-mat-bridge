@@ -69,7 +69,7 @@ final class TVSender {
 
     /// Undo everything, in reverse order. Safe to call more than once and on a device that has vanished.
     func release() {
-        if let p = procID { AudioDeviceStop(dev, p); AudioDeviceDestroyIOProcID(dev, p); procID = nil }
+        if let p = procID { DeviceIO.stopProc(dev, p); procID = nil }
         let alive = CA.u32(dev, kAudioDevicePropertyDeviceIsAlive) == 1
         if changedFormat {
             let st = CA.setPhysicalFormat(stream, original); changedFormat = false
@@ -113,7 +113,7 @@ final class Capture {
     /// - Parameter sources: source channel index (0-based) for each channel of the format.
     init(dev: AudioObjectID, format: UnsafePointer<thb_format>, sources: [Int]) throws {
         self.dev = dev
-        mix = try FoldedMix.open(dev: dev, format: format, sources: sources, maxFrames: 2048)
+        mix = try FoldedMix.openStartingIO(dev: dev, format: format, sources: sources, maxFrames: 2048)
         scratch = .allocate(capacity: mix.maxFrames * foldChannels)
     }
     deinit { stop(); scratch.deallocate() }
@@ -122,14 +122,14 @@ final class Capture {
         // Small IO buffer = less latency and jitter; ~5 ms.
         CA.setU32(dev, kAudioDevicePropertyBufferFrameSize, UInt32(max(128, pipeline.rate / 200)))
         let mix = self.mix, scratch = self.scratch
-        procID = try VirtualDeviceIO.startProc(dev, { _, _, _, out, _ in
-            VirtualDeviceIO.silence(out)
+        procID = try DeviceIO.startProc(dev, { _, _, _, out, _ in
+            DeviceIO.silence(out)
             pipeline.pull(mix, scratch: scratch)
         })
     }
 
     func stop() {
-        if let p = procID { VirtualDeviceIO.stopProc(dev, p); procID = nil }
+        if let p = procID { DeviceIO.stopProc(dev, p); procID = nil }
     }
 
     /// False if the driver wrote nothing since the previous call.
@@ -145,8 +145,8 @@ final class Capture {
     }
 }
 
-/// CoreAudio IO of the virtual device: the silent IOProcs that keep its IO running, and the capture IOProc.
-enum VirtualDeviceIO {
+/// CoreAudio IOProc handling: starting and stopping them, and the virtual device's silent, input-off ones.
+enum DeviceIO {
     /// Silence for an output buffer: adds nothing to the mix.
     static func silence(_ out: UnsafeMutablePointer<AudioBufferList>) {
         for buf in UnsafeMutableAudioBufferListPointer(out) { if let d = buf.mData { memset(d, 0, Int(buf.mDataByteSize)) } }
@@ -169,16 +169,15 @@ enum VirtualDeviceIO {
         AudioDeviceStop(dev, proc); AudioDeviceDestroyIOProcID(dev, proc)
     }
 
-    /// Runs a silent, input-off IOProc on `dev` for up to 1 s, calling `attempt` until it returns non-nil. Throws if the
-    /// IOProc cannot start.
-    static func runBriefly(_ dev: AudioObjectID, _ attempt: () -> OpaquePointer?) throws -> OpaquePointer? {
+    /// Runs a silent, input-off IOProc on `dev` until `done` returns true, for up to 1 s. Throws if the IOProc cannot
+    /// start.
+    static func runBriefly(_ dev: AudioObjectID, until done: () -> Bool) throws {
         let proc = try startProc(dev, { _, _, _, out, _ in silence(out) })
         defer { stopProc(dev, proc) }
         for _ in 0..<20 {
             Thread.sleep(forTimeInterval: 0.05)
-            if let h = attempt() { return h }
+            if done() { return }
         }
-        return nil
     }
 
     /// By default the HAL hands every IOProc the device's input streams too, and that alone counts as recording
