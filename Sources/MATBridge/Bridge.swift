@@ -19,6 +19,7 @@ final class Bridge {
     private var sender: TVSender?
     private var capture: Capture?
     private var router: Router?           // while handed off: other apps' sound -> Mac speakers (see Router)
+    private var routerError = ""          // the last error that startRouter logged
     private var encoder: EncoderThread?
     private var testData: Data?
 
@@ -246,6 +247,7 @@ final class Bridge {
                 hogChangedWhileHandedOff(tv)
                 guard mode == .handedOff else { return }
             }
+            if router == nil { startRouter() }  // retried each tick: the ring may appear once the device starts IO
             router?.check()
             if let t = awaitingMusicSince, reclaim == nil, Date().timeIntervalSince(t) > 10 {
                 // Music built a Dolby queue but never passed it through (it decodes into the virtual device).
@@ -343,8 +345,13 @@ final class Bridge {
             let r = try Router(src: src, tv: findTV(), format: config.format, sources: config.sources,
                                tvWhenFree: { [weak self] in !(self?.watchingFormats ?? false) })
             router = r
+            routerError = ""
             r.check()
-        } catch { log("router: \(error)") }
+        } catch {
+            // Logged once per distinct error: the tick retries every second.
+            let message = "\(error)"
+            if message != routerError { routerError = message; log("router: \(message)") }
+        }
     }
 
     private func stopRouter() {

@@ -1,6 +1,7 @@
 // The driver's shared mix, read and folded to 5.1.
 import CTrueHD
 import CoreAudio
+import Foundation
 
 /// Channels of a fold output (FL FR FC LFE SL SR), per frame: what the encoder and the stereo downmix read.
 let foldChannels = Int(THB_FOLD_CHANNELS)
