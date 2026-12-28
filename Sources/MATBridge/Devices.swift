@@ -164,6 +164,18 @@ enum VirtualDeviceIO {
         AudioDeviceStop(dev, proc); AudioDeviceDestroyIOProcID(dev, proc)
     }
 
+    /// Runs a silent, input-off IOProc on `dev` for up to 1 s, calling `attempt` until it returns non-nil. Throws if the
+    /// IOProc cannot start.
+    static func runBriefly(_ dev: AudioObjectID, _ attempt: () -> OpaquePointer?) throws -> OpaquePointer? {
+        let proc = try startProc(dev, { _, _, _, out, _ in silence(out) })
+        defer { stopProc(dev, proc) }
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.05)
+            if let h = attempt() { return h }
+        }
+        return nil
+    }
+
     /// By default the HAL hands every IOProc the device's input streams too, and that alone counts as recording
     /// (kAudioProcessPropertyIsRunningInput = 1, the orange indicator). Switch them all off for `proc`. The device as
     /// built has none; this only matters if a driver built with an input side is installed.

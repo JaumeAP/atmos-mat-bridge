@@ -44,11 +44,17 @@ final class SharedMix {
         var err = [CChar](repeating: 0, count: 256)
         var h = thb_shm_open(&err, 256)
         if needsRetry(h, needed: needed) {
-            let fresh = startIOBriefly(dev) {
-                guard let new = thb_shm_open(&err, 256) else { return nil }
-                if Int(thb_shm_channels(new)) >= needed { return new }
-                thb_shm_close(new)
-                return nil
+            let fresh: OpaquePointer?
+            do {
+                fresh = try VirtualDeviceIO.runBriefly(dev) {
+                    guard let new = thb_shm_open(&err, 256) else { return nil }
+                    if Int(thb_shm_channels(new)) >= needed { return new }
+                    thb_shm_close(new)
+                    return nil
+                }
+            } catch {
+                if let stale = h { thb_shm_close(stale) }
+                throw ConfigError("virtual device: \(error)")
             }
             if let fresh {
                 if let stale = h { thb_shm_close(stale) }
@@ -114,14 +120,4 @@ final class SharedMix {
         _ = dummy.withUnsafeMutableBufferPointer { thb_shm_read(handle, $0.baseAddress, 1, &lost) }
     }
 
-    /// Runs a silent, input-off IOProc on `dev` for up to 1 s, calling `attempt` until it returns non-nil.
-    private static func startIOBriefly(_ dev: AudioObjectID, _ attempt: () -> OpaquePointer?) -> OpaquePointer? {
-        guard let proc = try? VirtualDeviceIO.startProc(dev, { _, _, _, out, _ in VirtualDeviceIO.silence(out) }) else { return nil }
-        defer { VirtualDeviceIO.stopProc(dev, proc) }
-        for _ in 0..<20 {
-            Thread.sleep(forTimeInterval: 0.05)
-            if let h = attempt() { return h }
-        }
-        return nil
-    }
 }

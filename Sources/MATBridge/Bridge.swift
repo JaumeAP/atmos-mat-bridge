@@ -247,6 +247,7 @@ final class Bridge {
                 hogChangedWhileHandedOff(tv)
                 guard mode == .handedOff else { return }
             }
+            router?.refreshRing()
             router?.check()
             if let t = awaitingMusicSince, reclaim == nil, Date().timeIntervalSince(t) > 10 {
                 // Music built a Dolby queue but never passed it through (it decodes into the virtual device).
@@ -392,7 +393,9 @@ final class Bridge {
         if watchingFormats, let d = SoundDetector() {
             log("\(why) once other sound plays")
             let t = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                guard let self, case .sound(let d, _)? = takeBackWait, d.heard() else { return }
+                guard let self, case .sound(let d, _)? = takeBackWait else { return }
+                d.refresh()
+                guard d.heard() else { return }
                 reclaimNow("sound is playing; taking the TV back")
             }
             takeBackWait = .sound(d, t)
