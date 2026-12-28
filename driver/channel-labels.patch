@@ -1,0 +1,13 @@
+diff --git a/BlackHole/BlackHole.c b/BlackHole/BlackHole.c
+index ce8f297..2b00d97 100644
+--- a/BlackHole/BlackHole.c
++++ b/BlackHole/BlackHole.c
+@@ -2841,7 +2841,7 @@ static OSStatus	BlackHole_GetDevicePropertyData(AudioServerPlugInDriverRef inDri
+ 				((AudioChannelLayout*)outData)->mNumberChannelDescriptions = kNumber_Of_Channels;
+ 				for(theItemIndex = 0; theItemIndex < kNumber_Of_Channels; ++theItemIndex)
+ 				{
+-					((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mChannelLabel = kAudioChannelLabel_Left + theItemIndex;
++					((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mChannelLabel = theItemIndex < 6 ? kAudioChannelLabel_Left + theItemIndex : kAudioChannelLabel_Unused;
+ 					((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mChannelFlags = 0;
+ 					((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mCoordinates[0] = 0;
+ 					((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mCoordinates[1] = 0;

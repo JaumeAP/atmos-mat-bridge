@@ -8,6 +8,8 @@
 # matbridge_shm.h) so MATBridge never opens the device's input side (no microphone indicator or permission), and
 # driver/hdmi-passthrough.patch, which makes the device report HDMI and list the TV's Dolby formats (copied there by
 # MATBridge), so Apple Music passes Dolby Atmos through to the TV even when macOS sees the TV as DisplayPort.
+# driver/channel-labels.patch labels only channels 1-6 as speakers: the rest mean what the render format says, and
+# BlackHole's own labels for them send 7.1 and Atmos audio from ordinary apps to the wrong channels.
 # The device is output-only (kDevice_HasInput=false): coreaudiod runs a microphone permission check for every app that
 # plays to a device with input streams, so BlackHole's loopback input made Chrome ask for the microphone before playing.
 #
@@ -41,6 +43,7 @@ git -C "$src" reset -q --hard "$tag^{commit}"
 git -C "$src" apply "$PWD/driver/reported-output-latency.patch"
 git -C "$src" apply "$PWD/driver/shared-memory-mix.patch"
 git -C "$src" apply "$PWD/driver/hdmi-passthrough.patch"
+git -C "$src" apply "$PWD/driver/channel-labels.patch"
 # The device icon (icon/make-icon.sh regenerates it from icon/matbridge.svg); replaces BlackHole's, same file name.
 cp "$PWD/driver/MATBridge.icns" "$src/BlackHole/BlackHole.icns"
 
