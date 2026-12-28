@@ -78,7 +78,7 @@ final class Router: @unchecked Sendable {
 
     init(src: AudioObjectID, tv: AudioObjectID?, format: UnsafePointer<thb_format>, sources: [Int], tvWhenFree: @escaping () -> Bool) throws {
         self.src = src; self.tv = tv; self.tvWhenFree = tvWhenFree
-        mix = try FoldedMix.open(format: format, sources: sources, maxFrames: 4096)  // on the main queue
+        mix = try FoldedMix.open(format: format, sources: sources, maxFrames: 4096)
         ring = thb_ring_create(192000 * 2 * 4)!   // 1 s at 192 kHz
         stereo = .allocate(capacity: mix.maxFrames * 2)
     }
@@ -211,27 +211,27 @@ final class Router: @unchecked Sendable {
 /// (Writes alone don't say so: system sound services keep the device's IO running with silence.)
 final class SoundDetector {
     static let threshold: Float32 = 1e-4   // -80 dBFS
-    private let shm: OpaquePointer
+    private let shared: SharedRing
     private let frames = 4096
     private let buf: UnsafeMutablePointer<Float32>
     private let count: Int
 
     init?() {
-        guard let h = openRing().ring else { return nil }
-        shm = h
-        count = frames * Int(thb_shm_channels(h))
+        guard let ring = try? SharedRing() else { return nil }
+        shared = ring
+        count = frames * ring.channels
         buf = .allocate(capacity: count)
         var lost: Int64 = 0
-        _ = thb_shm_read(h, buf, Int32(frames), &lost)   // start from now
+        _ = thb_shm_read(ring.handle, buf, Int32(frames), &lost)   // start from now
     }
-    deinit { buf.deallocate(); thb_shm_close(shm) }
+    deinit { buf.deallocate() }
 
     /// Since the last call: the largest sample magnitude, and how many frames arrived and how many were audible.
     func measure() -> (peak: Float32, audible: Int, frames: Int) {
         var lost: Int64 = 0, peak: Float32 = 0, audible = 0, total = 0
         let ch = count / frames
         while true {
-            let n = Int(thb_shm_read(shm, buf, Int32(frames), &lost))
+            let n = Int(thb_shm_read(shared.handle, buf, Int32(frames), &lost))
             if n == 0 { break }
             total += n
             for f in 0..<n {
