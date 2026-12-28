@@ -3,4 +3,3 @@
 *.raw
 test/
 driver/build/
-.claude/worktrees/
