@@ -1,0 +1,17 @@
+# Deferred findings
+
+One line per finding, its file first. The next change of that file fixes it.
+
+- `Sources/CTrueHD/formats.c`: clamp1 maps NaN to +1 on the Mac output, while the TV path maps NaN to 0 (Pipeline.swift:9-12). Fix: map NaN to 0 in clamp1.
+- `Sources/MATBridge/Support.swift`: the `.map { Int($0) ?? -1 }` in --channel-map uses -1 as a "not a number" sentinel that the range check rejects. Fix: a throwing map that guards `Int($0)` and the range.
+- `Sources/MATBridge/Support.swift`: `channelMap` and the computed `sources` are two fields for one concept, and the count is checked twice. Fix: resolve once into a stored `sources`, keep one count check.
+- `Sources/CTrueHD/formats.c`: each format's channel count is typed beside its speaker list, so a mismatch compiles silently, and thb_format_named assigns inside the for condition. Fix: derive the count from the list length; write thb_format_named as a plain loop.
+- `Sources/MATBridge/Support.swift`: the format-name list is typed out in three strings, and formatName and listFormats sit away from FoldedMix. Fix: build the name list once from thb_format_at; move formatName and listFormats next to FoldedMix.
+- `Sources/MATBridge/Pipeline.swift`: the scratch buffer that Capture allocates for Pipeline.pull carries its size contract only in a doc comment. Fix: Pipeline allocates its own scratch and pull takes only the mix.
+- `scripts/build-driver.sh`: the driver geometry is typed as literals (`kNumber_Of_Channels=16`, `driver/channel-labels.patch` `theItemIndex < 6`), a third copy beside formats.h. Fix: read THB_SOURCE_CHANNELS from formats.h in build-driver.sh.
+- `Sources/MATBridge/FoldedMix.swift`: the guard message in FoldedMix.open is a long remediation procedure inside the validation line. Fix: keep the guard to the fact and move the hint to the caller.
+- `Sources/MATBridge/Router.swift`: SoundDetector and LevelMeter (the meter code) sit in the router file, which grew to about 300 lines. Fix: move them to a Meter.swift beside SharedMix.swift.
+- `Sources/MATBridge/Router.swift`: Router.init can block the main queue up to 1 s in handOff when the ring is missing or stale. Fix: open the ring off the main queue, or retry from check() without sleeping.
+- `Sources/MATBridge/Router.swift`: a stale ring with at most 6 needed channels is accepted, so the Router stays silent after a driver replacement. Fix: the same writes-stall reopen as SoundDetector.
+- `Sources/MATBridge/Support.swift`: a six-entry --channel-map is refused for the default 7.1.4, so an install.sh LaunchAgent crash-loops while install.sh reports installed. Fix: validate the arguments in install.sh before it writes the plist, and note the change in the README.
+- `Sources/MATBridge/Support.swift`: the default channel mapping no longer follows the Audio MIDI Setup order and logs nothing, so a reordered device routes silently. Fix: log the device's channel labels at start when the first six are not L R C LFE Ls Rs.

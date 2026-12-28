@@ -54,6 +54,10 @@ typedef struct thb_shm thb_shm;
 thb_shm *thb_shm_open(char *err, int errlen);
 void thb_shm_close(thb_shm *s);
 int thb_shm_channels(const thb_shm *s);
+// The inode of the ring this mapping holds, and of the ring the name refers to now (0 if there is none). They differ
+// once the driver has replaced the ring: the old mapping then gets no new frames.
+uint64_t thb_shm_identity(const thb_shm *s);
+uint64_t thb_shm_current_identity(void);
 uint64_t thb_shm_rate(const thb_shm *s);
 uint64_t thb_shm_writes(const thb_shm *s);
 // Real-time safe. Copies up to `max_frames` new interleaved Float32 frames into `dst` and returns how many. Returns 0

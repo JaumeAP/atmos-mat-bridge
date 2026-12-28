@@ -93,6 +93,11 @@ final class Router: @unchecked Sendable {
         return CA.builtInOutput()
     }
 
+    /// Main queue. Picks up a ring the driver replaced: output stops for the swap only, and `check` restarts it.
+    func checkRing() {
+        if mix.remap(beforeSwap: { self.stopUnit() }) { check() }
+    }
+
     /// (Re)starts output if the destination or the virtual device's rate changed. Call on the main queue.
     func check() {
         let want = wantedDest() ?? 0
@@ -211,49 +216,26 @@ final class Router: @unchecked Sendable {
 /// (Writes alone don't say so: system sound services keep the device's IO running with silence.)
 final class SoundDetector {
     static let threshold: Float32 = 1e-4   // -80 dBFS
-    private var shm: OpaquePointer
+    private let ring: SharedMix
     private let frames = 4096
-    private var buf: UnsafeMutablePointer<Float32>
-    private var count: Int
-    // The driver replaces the ring (unlinks it, then creates it anew) when it starts with another channel count. An old
-    // mapping then never gets new frames, so a ring whose writes stop moving for a second is opened again.
-    private var writes: UInt64
-    private var writesMoved = Date()
+    private let buf: UnsafeMutablePointer<Float32>   // frames of up to SharedMix.maxChannels
 
     init?() {
-        var err = [CChar](repeating: 0, count: 256)
-        guard let h = thb_shm_open(&err, 256) else { return nil }
-        shm = h
-        count = frames * Int(thb_shm_channels(h))
-        buf = .allocate(capacity: count)
-        writes = thb_shm_writes(h)
-        var lost: Int64 = 0
-        _ = thb_shm_read(h, buf, Int32(frames), &lost)   // start from now
+        guard let r = SharedMix.attach() else { return nil }
+        ring = r
+        buf = .allocate(capacity: frames * SharedMix.maxChannels)
     }
-    deinit { buf.deallocate(); thb_shm_close(shm) }
+    deinit { buf.deallocate() }
 
-    /// Maps the ring the driver has now, starting from now. Keeps the old mapping if there is no ring.
-    private func reopen() {
-        var err = [CChar](repeating: 0, count: 256)
-        guard let h = thb_shm_open(&err, 256) else { return }
-        thb_shm_close(shm)
-        shm = h
-        let n = frames * Int(thb_shm_channels(h))
-        if n != count { buf.deallocate(); buf = .allocate(capacity: n); count = n }
-        writes = thb_shm_writes(h)
-        var lost: Int64 = 0
-        _ = thb_shm_read(h, buf, Int32(frames), &lost)
-    }
+    /// Picks up a ring the driver replaced. Main queue only; call it before `measure`.
+    func checkRing() { ring.remap(needed: 1, beforeSwap: {}) }
 
     /// Since the last call: the largest sample magnitude, and how many frames arrived and how many were audible.
     func measure() -> (peak: Float32, audible: Int, frames: Int) {
-        let w = thb_shm_writes(shm)
-        if w != writes { writes = w; writesMoved = Date() }
-        else if Date().timeIntervalSince(writesMoved) > 1 { reopen(); writesMoved = Date() }
         var lost: Int64 = 0, peak: Float32 = 0, audible = 0, total = 0
-        let ch = count / frames
+        let ch = ring.channels
         while true {
-            let n = Int(thb_shm_read(shm, buf, Int32(frames), &lost))
+            let n = ring.read(buf, frames, &lost)
             if n == 0 { break }
             total += n
             for f in 0..<n {
@@ -285,6 +267,7 @@ final class LevelMeter {
     deinit { timer?.invalidate() }
 
     private func poll() {
+        detector.checkRing()
         let m = detector.measure()
         peak = max(peak, m.peak); audible += m.audible; frames += m.frames
     }
