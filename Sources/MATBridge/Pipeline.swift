@@ -13,34 +13,6 @@ let encChannels = Int(THB_CHANNELS)
     return v >= 2147483647 ? .max : (v <= -2147483648 ? .min : (v.isNaN ? 0 : Int32(v)))
 }
 
-/// Folds frames of the driver's shared mix (one of the render formats, see formats.h) down to 5.1.
-/// The buffers are made up front: `apply` is safe on a real-time thread.
-final class Fold {
-    let maxFrames: Int
-    private let format: UnsafePointer<thb_format>
-    private let channels: Int                        // channels per source frame
-    private let map: UnsafeMutablePointer<Int32>     // source channel for each channel of the format
-    private let out: UnsafeMutablePointer<Float32>   // FL FR FC LFE SL SR
-
-    /// - Parameter sources: source channel index (0-based) for each channel of the format.
-    init(_ format: UnsafePointer<thb_format>, sources: [Int], channels: Int, maxFrames: Int) throws {
-        let n = Int(format.pointee.channels), last = sources.max() ?? 0
-        guard sources.count == n else { throw ConfigError("\(formatName(format)) needs \(n) channels, not \(sources.count)") }
-        guard last < channels else { throw ConfigError("the shared mix has \(channels) channels; need channel \(last + 1). Rebuild the driver: scripts/build-driver.sh, scripts/install-driver.sh") }
-        self.format = format; self.channels = channels; self.maxFrames = maxFrames
-        map = .allocate(capacity: n)
-        for (i, s) in sources.enumerated() { map[i] = Int32(s) }
-        out = .allocate(capacity: maxFrames * encChannels)
-    }
-    deinit { map.deallocate(); out.deallocate() }
-
-    /// Up to `maxFrames` frames; the result is valid until the next call.
-    func apply(_ src: UnsafePointer<Float32>, _ frames: Int) -> UnsafePointer<Float32> {
-        thb_format_fold(format, map, src, Int32(channels), out, Int32(frames))
-        return UnsafePointer(out)
-    }
-}
-
 final class Pipeline: @unchecked Sendable {
     let codec: Codec
     let rate: Int
@@ -157,17 +129,14 @@ final class Pipeline: @unchecked Sendable {
 
     // MARK: capture (the virtual device's IOProc, real-time thread)
 
-    /// Moves everything new in the driver's shared mix into the PCM ring, folded to 5.1. `floats` and `scratch` hold
-    /// `fold.maxFrames` frames.
-    func pull(_ shm: OpaquePointer, fold: Fold, floats: UnsafeMutablePointer<Float32>, scratch: UnsafeMutablePointer<Int32>) {
+    /// Moves everything new in the driver's shared mix into the PCM ring, folded to 5.1. `scratch` holds
+    /// `mix.maxFrames` frames.
+    func pull(_ mix: FoldedMix, scratch: UnsafeMutablePointer<Int32>) {
         capCallbacks.add(1, ordering: .relaxed)
         var lost: Int64 = 0
         var got = false
-        while true {
-            let n = Int(thb_shm_read(shm, floats, Int32(fold.maxFrames), &lost))
-            if n == 0 { break }
+        while let (folded, n) = mix.next(&lost) {
             got = true
-            let folded = fold.apply(floats, n)
             for i in 0..<n * encChannels { scratch[i] = toS32(folded[i]) }
             if mute { scratch.update(repeating: 0, count: n * encChannels) }
             if thb_ring_write_all(pcmRing, scratch, n * encChannels * 4) == 0 { pcmOverflows.add(1, ordering: .relaxed) }

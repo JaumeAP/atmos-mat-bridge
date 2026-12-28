@@ -99,11 +99,8 @@ final class TVSender {
 /// does not treat MATBridge, or any app playing to it, as recording audio.
 final class Capture {
     let dev: AudioObjectID
-    private let shm: OpaquePointer
-    private let fold: Fold
+    private let mix: FoldedMix
     private var procID: AudioDeviceIOProcID?
-    private let scratchFrames = 2048
-    private let floats: UnsafeMutablePointer<Float32>
     private let scratch: UnsafeMutablePointer<Int32>
     private var lastWrites: UInt64 = .max
 
@@ -117,28 +114,36 @@ final class Capture {
     init(dev: AudioObjectID, format: UnsafePointer<thb_format>, sources: [Int]) throws {
         self.dev = dev
         var err = [CChar](repeating: 0, count: 256)
+        let needed = (sources.max() ?? 0) + 1
         var h = thb_shm_open(&err, 256)
-        if h == nil, errno == ENOENT {
-            // The driver creates the ring when the device's IO first starts (after a reboot or coreaudiod restart,
-            // nothing may have played yet). Start IO the same way capture does and wait for it.
-            h = Capture.startIOBriefly(dev) { thb_shm_open(&err, 256) }
+        // The driver creates the ring, or replaces one an older driver left with fewer channels, when the device's IO
+        // first starts (after a reboot or coreaudiod restart, nothing may have played yet). Start IO the same way
+        // capture does and wait for it.
+        if h.map({ Int(thb_shm_channels($0)) < needed }) ?? (errno == ENOENT) {
+            let fresh = Capture.startIOBriefly(dev) {
+                guard let new = thb_shm_open(&err, 256) else { return nil }
+                if Int(thb_shm_channels(new)) >= needed { return new }
+                thb_shm_close(new)
+                return nil
+            }
+            if let fresh {
+                if let stale = h { thb_shm_close(stale) }
+                h = fresh
+            }
         }
         guard let h else { throw ConfigError("virtual device: \(String(cString: err))") }
-        let ch = Int(thb_shm_channels(h))
-        do { fold = try Fold(format, sources: sources, channels: ch, maxFrames: scratchFrames) } catch { thb_shm_close(h); throw error }
-        shm = h
-        floats = .allocate(capacity: scratchFrames * ch)
-        scratch = .allocate(capacity: scratchFrames * encChannels)
+        mix = try FoldedMix(h, format, sources: sources, maxFrames: 2048)
+        scratch = .allocate(capacity: mix.maxFrames * encChannels)
     }
-    deinit { stop(); floats.deallocate(); scratch.deallocate(); thb_shm_close(shm) }
+    deinit { stop(); scratch.deallocate() }
 
     func start(pipeline: Pipeline) throws {
         // Small IO buffer = less latency and jitter; ~5 ms.
         CA.setU32(dev, kAudioDevicePropertyBufferFrameSize, UInt32(max(128, pipeline.rate / 200)))
-        let shm = self.shm, fold = self.fold, floats = self.floats, scratch = self.scratch
+        let mix = self.mix, scratch = self.scratch
         var st = AudioDeviceCreateIOProcIDWithBlock(&procID, dev, nil) { _, _, _, out, _ in
             Capture.silence(out)
-            pipeline.pull(shm, fold: fold, floats: floats, scratch: scratch)
+            pipeline.pull(mix, scratch: scratch)
         }
         guard st == noErr, let proc = procID else { throw ConfigError("capture IOProc create failed (\(st))") }
         st = Capture.disableInputStreams(dev, proc)
@@ -153,7 +158,7 @@ final class Capture {
 
     /// False if the driver wrote nothing since the previous call.
     func mixAdvanced() -> Bool {
-        let w = thb_shm_writes(shm); defer { lastWrites = w }
+        let w = mix.writes; defer { lastWrites = w }
         return w != lastWrites
     }
 

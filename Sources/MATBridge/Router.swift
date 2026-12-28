@@ -57,16 +57,13 @@ enum DolbyFormats {
 final class Router: @unchecked Sendable {
     private let src: AudioObjectID
     private let tv: AudioObjectID?
-    private let fold: Fold              // the format -> 5.1
-    private let shm: OpaquePointer
+    private let mix: FoldedMix
     private var unit: AudioUnit?
     private(set) var dest: AudioObjectID = 0
     private(set) var rate = 0.0
 
     // Render state (real-time thread only).
     private let ring: OpaquePointer     // interleaved stereo Float32
-    private let scratchFrames = 4096
-    private let floats: UnsafeMutablePointer<Float32>
     private let stereo: UnsafeMutablePointer<Float32>
     private var prefilling = true
     private var target = 0, window = 0
@@ -83,14 +80,11 @@ final class Router: @unchecked Sendable {
         self.src = src; self.tv = tv; self.tvWhenFree = tvWhenFree
         var err = [CChar](repeating: 0, count: 256)
         guard let h = thb_shm_open(&err, 256) else { throw ConfigError("virtual device: \(String(cString: err))") }
-        let channels = Int(thb_shm_channels(h))
-        do { fold = try Fold(format, sources: sources, channels: channels, maxFrames: scratchFrames) } catch { thb_shm_close(h); throw error }
-        shm = h
+        mix = try FoldedMix(h, format, sources: sources, maxFrames: 4096)
         ring = thb_ring_create(192000 * 2 * 4)!   // 1 s at 192 kHz
-        floats = .allocate(capacity: scratchFrames * channels)
-        stereo = .allocate(capacity: scratchFrames * 2)
+        stereo = .allocate(capacity: mix.maxFrames * 2)
     }
-    deinit { stop(); thb_ring_destroy(ring); floats.deallocate(); stereo.deallocate(); thb_shm_close(shm) }
+    deinit { stop(); thb_ring_destroy(ring); stereo.deallocate() }
 
     /// Where the audio should go now: the TV while no other app holds it (or nowhere, see `tvWhenFree`), else the
     /// built-in speakers.
@@ -208,11 +202,8 @@ final class Router: @unchecked Sendable {
     private func pull() {
         var lost: Int64 = 0
         let k: Float32 = 0.70710678
-        while true {
-            let n = Int(thb_shm_read(shm, floats, Int32(scratchFrames), &lost))
-            if n == 0 { break }
+        while let (folded, n) = mix.next(&lost) {
             pulled.add(Int64(n), ordering: .relaxed)
-            let folded = fold.apply(floats, n)
             for i in 0..<n {
                 let f = folded + i * encChannels   // FL FR FC LFE SL SR
                 let c = f[2] * k
