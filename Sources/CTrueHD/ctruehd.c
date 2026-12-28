@@ -271,7 +271,6 @@ struct thb_shm {
     uint64_t ch;       // channels, fixed at open: the mapping was size-checked for it
     uint64_t pos;      // next device sample time to read
     uint64_t epoch;
-    uint64_t ino;      // the ring's inode when opened: the driver makes a new ring (new inode) when it replaces the old one
     int started;
 };
 
@@ -307,19 +306,8 @@ thb_shm *thb_shm_open(char *err, int errlen) {
     }
     thb_shm *s = calloc(1, sizeof(*s));
     if (!s) { munmap(p, (size_t)st.st_size); snprintf(err, errlen, "out of memory"); return NULL; }
-    s->h = h; s->bytes = (size_t)st.st_size; s->ch = h->channels; s->ino = (uint64_t)st.st_ino;
+    s->h = h; s->bytes = (size_t)st.st_size; s->ch = h->channels;
     return s;
-}
-
-uint64_t thb_shm_identity(const thb_shm *s) { return s->ino; }
-
-uint64_t thb_shm_current_identity(void) {
-    int fd = shm_open(MATB_SHM_NAME, O_RDONLY);
-    if (fd < 0) return 0;
-    struct stat st;
-    uint64_t ino = fstat(fd, &st) == 0 ? (uint64_t)st.st_ino : 0;
-    close(fd);
-    return ino;
 }
 
 void thb_shm_close(thb_shm *s) {

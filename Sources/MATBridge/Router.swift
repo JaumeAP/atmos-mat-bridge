@@ -93,13 +93,10 @@ final class Router: @unchecked Sendable {
         return CA.builtInOutput()
     }
 
-    /// Main queue. Picks up a ring the driver replaced: output stops for the swap only, and `check` restarts it.
-    func checkRing() {
-        if mix.remap(beforeSwap: { self.stopUnit() }) { check() }
-    }
-
-    /// (Re)starts output if the destination or the virtual device's rate changed. Call on the main queue.
+    /// (Re)starts output if the destination or the virtual device's rate changed, or the driver replaced the shared mix
+    /// (output stops for that swap only). Call on the main queue.
     func check() {
+        mix.remap(beforeSwap: { self.stopUnit() })
         let want = wantedDest() ?? 0
         let r = CA.f64(src, kAudioDevicePropertyNominalSampleRate) ?? 48000
         if want == dest, r == rate, unit != nil || want == 0 { return }
@@ -227,11 +224,10 @@ final class SoundDetector {
     }
     deinit { buf.deallocate() }
 
-    /// Picks up a ring the driver replaced. Main queue only; call it before `measure`.
-    func checkRing() { ring.remap(needed: 1, beforeSwap: {}) }
-
     /// Since the last call: the largest sample magnitude, and how many frames arrived and how many were audible.
+    /// Main queue only: it may switch to a ring the driver replaced (see SharedMix.remap).
     func measure() -> (peak: Float32, audible: Int, frames: Int) {
+        ring.remap(beforeSwap: {})
         var lost: Int64 = 0, peak: Float32 = 0, audible = 0, total = 0
         let ch = ring.channels
         while true {
@@ -267,7 +263,6 @@ final class LevelMeter {
     deinit { timer?.invalidate() }
 
     private func poll() {
-        detector.checkRing()
         let m = detector.measure()
         peak = max(peak, m.peak); audible += m.audible; frames += m.frames
     }

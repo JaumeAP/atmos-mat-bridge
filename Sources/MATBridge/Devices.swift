@@ -121,11 +121,10 @@ final class Capture {
         // Small IO buffer = less latency and jitter; ~5 ms.
         CA.setU32(dev, kAudioDevicePropertyBufferFrameSize, UInt32(max(128, pipeline.rate / 200)))
         let mix = self.mix, scratch = self.scratch
-        guard let proc = VirtualDeviceIO.startProc(dev, { _, _, _, out, _ in
+        procID = try VirtualDeviceIO.startProc(dev, { _, _, _, out, _ in
             VirtualDeviceIO.silence(out)
             pipeline.pull(mix, scratch: scratch)
-        }) else { throw ConfigError("capture start failed") }
-        procID = proc
+        })
     }
 
     func stop() {
@@ -148,14 +147,16 @@ enum VirtualDeviceIO {
         for buf in UnsafeMutableAudioBufferListPointer(out) { if let d = buf.mData { memset(d, 0, Int(buf.mDataByteSize)) } }
     }
 
-    /// An IOProc on `dev` that runs `block` on its IO thread, with its input streams off, started. Nil on failure.
-    static func startProc(_ dev: AudioObjectID, _ block: @escaping AudioDeviceIOBlock) -> AudioDeviceIOProcID? {
+    /// An IOProc on `dev` that runs `block` on its IO thread, with its input streams off, started. The error carries the
+    /// OSStatus of the step that failed.
+    static func startProc(_ dev: AudioObjectID, _ block: @escaping AudioDeviceIOBlock) throws -> AudioDeviceIOProcID {
         var proc: AudioDeviceIOProcID?
-        guard AudioDeviceCreateIOProcIDWithBlock(&proc, dev, nil, block) == noErr, let proc else { return nil }
-        guard disableInputStreams(dev, proc) == noErr, AudioDeviceStart(dev, proc) == noErr else {
-            stopProc(dev, proc)
-            return nil
-        }
+        let created = AudioDeviceCreateIOProcIDWithBlock(&proc, dev, nil, block)
+        guard created == noErr, let proc else { throw ConfigError("IOProc create failed (\(created))") }
+        let inputs = disableInputStreams(dev, proc)
+        guard inputs == noErr else { stopProc(dev, proc); throw ConfigError("could not turn off input streams for the IOProc (\(inputs))") }
+        let started = AudioDeviceStart(dev, proc)
+        guard started == noErr else { stopProc(dev, proc); throw ConfigError("IOProc start failed (\(started))") }
         return proc
     }
 
