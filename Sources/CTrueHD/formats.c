@@ -37,12 +37,12 @@ static const thb_format kFormats[] = {
     {"9.1.6", 16, {L, R, C, LFE, LS, RS, LB, RB, LW, RW, TFL, TFR, TSL, TSR, TBL, TBR}},
 };
 
-const thb_format *THB_NULLABLE thb_format_at(int index) {
+const thb_format *thb_format_at(int index) {
     int count = (int)(sizeof kFormats / sizeof kFormats[0]);
     return index >= 0 && index < count ? &kFormats[index] : NULL;
 }
 
-const thb_format *THB_NULLABLE thb_format_named(const char *name) {
+const thb_format *thb_format_named(const char *name) {
     const thb_format *f;
     for (int i = 0; (f = thb_format_at(i)); i++) if (strcmp(f->name, name) == 0) return f;
     return NULL;

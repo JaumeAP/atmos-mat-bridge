@@ -78,7 +78,7 @@ final class Router: @unchecked Sendable {
 
     init(src: AudioObjectID, tv: AudioObjectID?, format: UnsafePointer<thb_format>, sources: [Int], tvWhenFree: @escaping () -> Bool) throws {
         self.src = src; self.tv = tv; self.tvWhenFree = tvWhenFree
-        mix = try FoldedMix.open(dev: src, format: format, sources: sources, maxFrames: 4096)
+        mix = try FoldedMix.open(dev: src, format: format, sources: sources, maxFrames: 4096, retry: false)  // on the main queue
         ring = thb_ring_create(192000 * 2 * 4)!   // 1 s at 192 kHz
         stereo = .allocate(capacity: mix.maxFrames * 2)
     }

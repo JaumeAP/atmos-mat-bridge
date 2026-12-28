@@ -49,7 +49,7 @@ final class Pipeline: @unchecked Sendable {
         burstBytes = codec.burstBytes
         bytesPerFrame = Int64(burstBytes / codec.burstFrames(rate: rate))
         targetFrames = Int64(targetMs * Double(rate) / 1000)
-        guard let pcm = thb_ring_create(rate * Int(THB_FOLD_CHANNELS) * 4) else {          // 1 s
+        guard let pcm = thb_ring_create(rate * foldChannels * 4) else {          // 1 s
             throw ConfigError("out of memory for the PCM buffer")
         }
         guard let bursts = thb_ring_create(burstBytes * 16) else {              // 320 ms of MAT, 512 ms of AC-3
@@ -77,7 +77,7 @@ final class Pipeline: @unchecked Sendable {
             b.dst.update(from: burst!, count: Int(len)); b.count += 1
         }, ctx, &err, 256) else { throw ConfigError("encoder: \(String(cString: err))") }
         defer { thb_enc_destroy(enc) }
-        let zeros = [Int32](repeating: 0, count: rate / 10 * Int(THB_FOLD_CHANNELS))
+        let zeros = [Int32](repeating: 0, count: rate / 10 * foldChannels)
         while box.count < 4 { _ = thb_enc_push(enc, zeros, Int32(rate / 10)) }
     }
 
@@ -135,9 +135,9 @@ final class Pipeline: @unchecked Sendable {
         var got = false
         while let (folded, n) = mix.next(&lost) {
             got = true
-            for i in 0..<n * Int(THB_FOLD_CHANNELS) { scratch[i] = toS32(folded[i]) }
-            if mute { scratch.update(repeating: 0, count: n * Int(THB_FOLD_CHANNELS)) }
-            if thb_ring_write_all(pcmRing, scratch, n * Int(THB_FOLD_CHANNELS) * 4) == 0 { pcmOverflows.add(1, ordering: .relaxed) }
+            for i in 0..<n * foldChannels { scratch[i] = toS32(folded[i]) }
+            if mute { scratch.update(repeating: 0, count: n * foldChannels) }
+            if thb_ring_write_all(pcmRing, scratch, n * foldChannels * 4) == 0 { pcmOverflows.add(1, ordering: .relaxed) }
         }
         if lost > 0 { mixLost.add(lost, ordering: .relaxed) }
         if got { wake.signal() }
@@ -184,13 +184,13 @@ final class EncoderThread: Thread, @unchecked Sendable {
         if realtime, workgroupDevice != 0, wg == nil { log("encoder: could not join the audio IO workgroup") }
         defer { thb_wg_leave(wg) }
         let chunk = max(256, p.rate / 100)
-        let buf = UnsafeMutablePointer<Int32>.allocate(capacity: (chunk + 1) * Int(THB_FOLD_CHANNELS))
+        let buf = UnsafeMutablePointer<Int32>.allocate(capacity: (chunk + 1) * foldChannels)
         defer { buf.deallocate() }
         if let testData { runTestFile(testData, buf, chunk); return }
 
         var acc = 0.0, ppm = 0.0
         var levelSum = 0.0, levelN = 0.0, lastAdjust = Date()
-        let frameBytes = Int(THB_FOLD_CHANNELS) * 4
+        let frameBytes = foldChannels * 4
         while !stopFlag.load(ordering: .relaxed) {
             _ = p.wake.wait(timeout: .now() + .milliseconds(100))
             while !stopFlag.load(ordering: .relaxed) {
@@ -203,7 +203,7 @@ final class EncoderThread: Thread, @unchecked Sendable {
                 acc += ppm * 1e-6 * Double(n)
                 if acc >= 1, frames > 1 { frames -= 1; acc -= 1; p.droppedFrames.add(1, ordering: .relaxed) }
                 else if acc <= -1 {
-                    (buf + frames * Int(THB_FOLD_CHANNELS)).update(from: buf + (frames - 1) * Int(THB_FOLD_CHANNELS), count: Int(THB_FOLD_CHANNELS))
+                    (buf + frames * foldChannels).update(from: buf + (frames - 1) * foldChannels, count: foldChannels)
                     frames += 1; acc += 1; p.dupedFrames.add(1, ordering: .relaxed)
                 }
                 if thb_enc_push(enc, buf, Int32(frames)) < 0 { log("encoder: push failed"); return }
@@ -237,7 +237,7 @@ final class EncoderThread: Thread, @unchecked Sendable {
 
     /// Test mode: no capture device; feed a file, paced by how fast the TV consumes.
     private func runTestFile(_ data: Data, _ buf: UnsafeMutablePointer<Int32>, _ chunk: Int) {
-        let frameBytes = Int(THB_FOLD_CHANNELS) * 4
+        let frameBytes = foldChannels * 4
         let total = data.count / frameBytes
         guard total > 0 else { log("test file is empty"); return }
         var pos = 0
@@ -246,7 +246,7 @@ final class EncoderThread: Thread, @unchecked Sendable {
             while !stopFlag.load(ordering: .relaxed) {
                 if p.level < p.targetFrames + Int64(p.rate / 200) {
                     let n = min(chunk, total - pos)
-                    if thb_enc_push(enc, src + pos * Int(THB_FOLD_CHANNELS), Int32(n)) < 0 { log("encoder: push failed"); return }
+                    if thb_enc_push(enc, src + pos * foldChannels, Int32(n)) < 0 { log("encoder: push failed"); return }
                     p.inFrames.add(Int64(n), ordering: .relaxed)
                     pos = (pos + n) % total
                 } else {

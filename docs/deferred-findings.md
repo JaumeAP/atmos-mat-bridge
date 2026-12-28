@@ -3,6 +3,8 @@
 One line per finding, its file first. The next change of that file fixes it.
 
 - `Sources/MATBridge/Router.swift`: the shared mix is not re-opened when the driver replaces the ring without a reboot (a reinstall, or a ring with another channel count). The Router and the take-back sound watch keep the unlinked mapping, so the TV is not taken back by sound and the speakers stay silent until the next hand-off or a restart. Fix: a follow-up PR with a re-open on replacement, tested on a Mac with the driver reinstalled; the attempt by inode failed (st_ino is 0 on macOS), a writes-stall check needs a driver generation id (bump MATB_SHM_VERSION).
+- `Sources/CTrueHD/include/formats.h`: thb_fold_stereo is a Router-only stereo downmix in the format header, and formats.c:65 has a stale comment. Fix: export only the -3 dB constant; keep the loop in Router.pull.
+- `Sources/CTrueHD/ctruehd.c`: the encoder input is named by THB_FOLD_CHANNELS (the alias THB_CHANNELS was removed). Fix: an encoder-named constant in ctruehd.h.
 - `Sources/CTrueHD/formats.c`: clamp1 maps NaN to +1 on the Mac output, while the TV path maps NaN to 0 (Pipeline.swift:9-12). Fix: map NaN to 0 in clamp1.
 - `Sources/MATBridge/Support.swift`: the `.map { Int($0) ?? -1 }` in --channel-map uses -1 as a "not a number" sentinel that the range check rejects. Fix: a throwing map that guards `Int($0)` and the range.
 - `Sources/MATBridge/Support.swift`: `channelMap` and the computed `sources` are two fields for one concept, and the count is checked twice. Fix: resolve once into a stored `sources`, keep one count check.

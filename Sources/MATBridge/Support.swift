@@ -23,21 +23,15 @@ struct Config {
     var musicHandoff = true
     var handoffDelay = 0.5            // seconds after Music pauses/stops or releases the TV before taking it back
     var manageDefaultOutput = true
-    var renderFormat = "7.1.4"        // what the render plays into the virtual device: a name from thb_format_named
+    var format: UnsafePointer<thb_format> = thb_format_named("7.1.4")  // what the render plays into the virtual device
     var channelMap: [Int]? = nil      // source channel index for each channel of the format
     var testFile: String? = nil       // raw s32le 6ch file instead of capture (loops)
     var mute = false                  // diagnostics: capture and encode digital silence
     var realtime = true               // diagnostics: --no-realtime runs the encoder thread at normal priority
     var statsInterval = 60.0
 
-    /// The render format `renderFormat` names. parse() checks the name; a name that is not one of them is an error here too.
-    func format() throws -> UnsafePointer<thb_format> {
-        guard let f = thb_format_named(renderFormat) else { throw ConfigError("unknown format \(renderFormat)") }
-        return f
-    }
-
     /// Source channel index for each channel of the format: channels 1, 2, 3... unless --channel-map says otherwise.
-    func sources() throws -> [Int] { try channelMap ?? Array(0..<Int(format().pointee.channels)) }
+    var sources: [Int] { channelMap ?? Array(0..<Int(format.pointee.channels)) }
 
     static let usage = """
     MATBridge — a render in 5.1.2, 7.1.2, 9.1, 7.1.4 or 9.1.6 (folded to 5.1) -> Dolby TrueHD 5.1 (MAT, bit-exact) or Dolby Digital 5.1 -> HDMI, exclusive mode
@@ -83,9 +77,8 @@ struct Config {
                 guard let v = Codec(rawValue: try next()) else { throw ConfigError("--codec must be truehd or ac3") }
                 c.codec = v
             case "--format":
-                let name = try next()
-                guard thb_format_named(name) != nil else { throw ConfigError("--format must be 5.1.2, 7.1.2, 9.1, 7.1.4 or 9.1.6") }
-                c.renderFormat = name
+                guard let f = thb_format_named(try next()) else { throw ConfigError("--format must be 5.1.2, 7.1.2, 9.1, 7.1.4 or 9.1.6") }
+                c.format = f
             case "--rate":
                 guard let r = Int(try next()), [48000, 96000, 192000].contains(r) else { throw ConfigError("--rate must be 48000, 96000 or 192000 (the 48 kHz family; MAT runs at 768 kHz)") }
                 c.rate = r
@@ -105,9 +98,8 @@ struct Config {
             }
             i += 1
         }
-        if let m = c.channelMap {
-            let f = try c.format()
-            if m.count != Int(f.pointee.channels) { throw ConfigError("--channel-map needs \(f.pointee.channels) channels for \(formatName(f)), not \(m.count)") }
+        if let m = c.channelMap, m.count != Int(c.format.pointee.channels) {
+            throw ConfigError("--channel-map needs \(c.format.pointee.channels) channels for \(formatName(c.format)), not \(m.count)")
         }
         if c.codec == .ac3, c.rate != 48000 { throw ConfigError("AC-3 runs at 48000 Hz only; drop --rate") }
         return c
@@ -123,7 +115,7 @@ func listFormats() {
         i += 1
         print("\(formatName(f)): \(f.pointee.channels) channels")
         for c in 0..<f.pointee.channels {
-            let s = thb_format_speaker(f, c).pointee
+            let s = thb_format_speaker(f, c)!.pointee
             print(String(format: "  %2d  %@  x %+.3f  y %+.3f  z %+.3f", Int(c) + 1, String(cString: s.name).padding(toLength: 3, withPad: " ", startingAt: 0), s.x, s.y, s.z))
         }
     }
