@@ -19,6 +19,7 @@ final class Bridge {
     private var sender: TVSender?
     private var capture: Capture?
     private var router: Router?           // while handed off: other apps' sound -> Mac speakers (see Router)
+    private var routerError = ""          // the last error that startRouter logged
     private var encoder: EncoderThread?
     private var testData: Data?
 
@@ -50,7 +51,6 @@ final class Bridge {
     private var hogListenerDev: AudioObjectID = 0
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
-    private var lastLayoutLog = ""
     private let parentPID = getppid()
 
     init(_ config: Config) throws {
@@ -145,7 +145,6 @@ final class Bridge {
             return musicChanged("Playing", fromProbe: true)  // hands off: the TV is held
         }
         var src: AudioObjectID?
-        var channels = config.channelMap ?? [0, 1, 2, 3, 4, 5]
         if testData == nil {
             guard let s = Capture.findDevice() else {
                 return fail("the MATBridge virtual device is not installed (scripts/build-driver.sh, scripts/install-driver.sh)")
@@ -156,13 +155,12 @@ final class Bridge {
                 for _ in 0..<20 where CA.f64(s, kAudioDevicePropertyNominalSampleRate) != Double(config.rate) { Thread.sleep(forTimeInterval: 0.05) }
                 log("'\(CA.name(s))' sample rate -> \(config.rate) (status \(st))")
             }
-            if config.channelMap == nil { channels = speakerMap(s) }
         }
         do {
             let p = try Pipeline(codec: config.codec, rate: config.rate, targetMs: config.targetMs)
             p.mute = config.mute
             var cap: Capture?
-            if let src { cap = try Capture(dev: src, channels: channels); capture = cap }  // validates before the TV is touched
+            if let src { cap = try Capture(dev: src, format: config.format, sources: config.sources); capture = cap }  // validates before the TV is touched
             let tv = try TVSender(dev: tvDev, codec: config.codec)
             sender = tv
             try tv.acquire(pipeline: p)
@@ -185,7 +183,7 @@ final class Bridge {
             if testData == nil { statsLevel = LevelMeter() }
             let inMs = (cap?.latency ?? 0) * 1000, outMs = tv.latency * 1000
             log(String(format: "ACTIVE: %@ -> %@ -> '%@'. Latency: capture %.1f + pipeline %.0f (+ encoder burst grouping, included) + TV output %.1f = %.0f ms, plus the soundbar's own decode delay",
-                       src.map { "'\(CA.name($0))'" } ?? "test file", config.codec.describe(rate: config.rate), CA.name(tvDev), inMs, config.targetMs, outMs, inMs + config.targetMs + outMs))
+                       src.map { "'\(CA.name($0))' (\(formatName(config.format)))" } ?? "test file", config.codec.describe(rate: config.rate), CA.name(tvDev), inMs, config.targetMs, outMs, inMs + config.targetMs + outMs))
             if let src {
                 let rep = (Double(CA.u32(src, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput) ?? 0)
                     + Double(CA.u32(src, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput) ?? 0)) / Double(config.rate) * 1000
@@ -195,29 +193,6 @@ final class Bridge {
             teardown()
             fail("\(error)")
         }
-    }
-
-    /// FL FR FC LFE SL SR -> source channel numbers, from the speaker layout set in Audio MIDI Setup.
-    private func speakerMap(_ s: AudioObjectID) -> [Int] {
-        let fallback = [0, 1, 2, 3, 4, 5]
-        guard let labels = CA.preferredChannelLabels(s, kAudioObjectPropertyScopeOutput) else {
-            log("speaker layout of '\(CA.name(s))' unknown; assuming channels 1-6 = L R C LFE Ls Rs"); return fallback
-        }
-        let want: [[AudioChannelLabel]] = [
-            [kAudioChannelLabel_Left], [kAudioChannelLabel_Right], [kAudioChannelLabel_Center], [kAudioChannelLabel_LFEScreen],
-            [kAudioChannelLabel_LeftSurround, kAudioChannelLabel_LeftSurroundDirect, kAudioChannelLabel_RearSurroundLeft],
-            [kAudioChannelLabel_RightSurround, kAudioChannelLabel_RightSurroundDirect, kAudioChannelLabel_RearSurroundRight],
-        ]
-        let m = want.map { ls in ls.lazy.compactMap { labels.firstIndex(of: $0) }.first }
-        let desc = labels.map(labelName).joined(separator: " ")
-        guard m.allSatisfy({ $0 != nil }) else {
-            log("speaker layout of '\(CA.name(s))' is [\(desc)], not 5.1; assuming channels 1-6 = L R C LFE Ls Rs. Set it to 5.1 in Audio MIDI Setup > Configure Speakers.")
-            return fallback
-        }
-        let map = m.map { $0! }
-        let line = "speaker layout [\(desc)] -> FL FR FC LFE SL SR from channels \(map.map { String($0 + 1) }.joined(separator: " "))"
-        if line != lastLayoutLog { log(line); lastLayoutLog = line }  // once, not on every take-back
-        return map
     }
 
     /// When another app (Apple Music) holds the TV exclusively, take it back the moment it lets go instead of
@@ -272,6 +247,7 @@ final class Bridge {
                 hogChangedWhileHandedOff(tv)
                 guard mode == .handedOff else { return }
             }
+            if router == nil { startRouter() }  // retried each tick: the ring may appear once the device starts IO
             router?.check()
             if let t = awaitingMusicSince, reclaim == nil, Date().timeIntervalSince(t) > 10 {
                 // Music built a Dolby queue but never passed it through (it decodes into the virtual device).
@@ -366,11 +342,16 @@ final class Bridge {
     private func startRouter() {
         guard router == nil, testData == nil, let src = Capture.findDevice() else { return }
         do {
-            let r = try Router(src: src, tv: findTV(), offsets: config.channelMap ?? speakerMap(src),
+            let r = try Router(src: src, tv: findTV(), format: config.format, sources: config.sources,
                                tvWhenFree: { [weak self] in !(self?.watchingFormats ?? false) })
             router = r
+            routerError = ""
             r.check()
-        } catch { log("router: \(error)") }
+        } catch {
+            // Logged once per distinct error: the tick retries every second.
+            let message = "\(error)"
+            if message != routerError { routerError = message; log("router: \(message)") }
+        }
     }
 
     private func stopRouter() {

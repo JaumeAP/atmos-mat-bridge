@@ -69,7 +69,7 @@ final class TVSender {
 
     /// Undo everything, in reverse order. Safe to call more than once and on a device that has vanished.
     func release() {
-        if let p = procID { AudioDeviceStop(dev, p); AudioDeviceDestroyIOProcID(dev, p); procID = nil }
+        if let p = procID { DeviceIO.stopProc(dev, p); procID = nil }
         let alive = CA.u32(dev, kAudioDevicePropertyDeviceIsAlive) == 1
         if changedFormat {
             let st = CA.setPhysicalFormat(stream, original); changedFormat = false
@@ -99,12 +99,8 @@ final class TVSender {
 /// does not treat MATBridge, or any app playing to it, as recording audio.
 final class Capture {
     let dev: AudioObjectID
-    private let shm: OpaquePointer
-    private let offsets: [Int]       // source channel for FL FR FC LFE SL SR within a ring frame
-    private let channels: Int        // channels per ring frame
+    private let mix: FoldedMix
     private var procID: AudioDeviceIOProcID?
-    private let scratchFrames = 2048
-    private let floats: UnsafeMutablePointer<Float32>
     private let scratch: UnsafeMutablePointer<Int32>
     private var lastWrites: UInt64 = .max
 
@@ -114,49 +110,31 @@ final class Capture {
         CA.device(uid: deviceUID).flatMap { CA.channelCount($0, kAudioObjectPropertyScopeOutput) > 0 ? $0 : nil }
     }
 
-    /// - Parameter channels: source channel index (0-based) for FL FR FC LFE SL SR.
-    init(dev: AudioObjectID, channels: [Int]) throws {
+    /// - Parameter sources: source channel index (0-based) for each channel of the format.
+    init(dev: AudioObjectID, format: UnsafePointer<thb_format>, sources: [Int]) throws {
         self.dev = dev
-        var err = [CChar](repeating: 0, count: 256)
-        var h = thb_shm_open(&err, 256)
-        if h == nil, errno == ENOENT {
-            // The driver creates the ring when the device's IO first starts (after a reboot or coreaudiod restart,
-            // nothing may have played yet). Start IO the same way capture does and wait for it.
-            h = Capture.startIOBriefly(dev) { thb_shm_open(&err, 256) }
-        }
-        guard let h else { throw ConfigError("virtual device: \(String(cString: err))") }
-        let ch = Int(thb_shm_channels(h))
-        guard let mx = channels.max(), mx < ch else {
-            thb_shm_close(h); throw ConfigError("the shared mix has \(ch) channels; need channel \((channels.max() ?? 0) + 1)")
-        }
-        shm = h; offsets = channels; self.channels = ch
-        floats = .allocate(capacity: scratchFrames * ch)
-        scratch = .allocate(capacity: scratchFrames * encChannels)
+        mix = try FoldedMix.openStartingIO(dev: dev, format: format, sources: sources, maxFrames: 2048)
+        scratch = .allocate(capacity: mix.maxFrames * foldChannels)
     }
-    deinit { stop(); floats.deallocate(); scratch.deallocate(); thb_shm_close(shm) }
+    deinit { stop(); scratch.deallocate() }
 
     func start(pipeline: Pipeline) throws {
         // Small IO buffer = less latency and jitter; ~5 ms.
         CA.setU32(dev, kAudioDevicePropertyBufferFrameSize, UInt32(max(128, pipeline.rate / 200)))
-        let shm = self.shm, offsets = self.offsets, ch = channels, floats = self.floats, scratch = self.scratch, sf = scratchFrames
-        var st = AudioDeviceCreateIOProcIDWithBlock(&procID, dev, nil) { _, _, _, out, _ in
-            Capture.silence(out)
-            pipeline.pull(shm, offsets: offsets, channels: ch, floats: floats, scratch: scratch, scratchFrames: sf)
-        }
-        guard st == noErr, let proc = procID else { throw ConfigError("capture IOProc create failed (\(st))") }
-        st = Capture.disableInputStreams(dev, proc)
-        guard st == noErr else { stop(); throw ConfigError("could not turn off input streams for the capture IOProc (\(st))") }
-        st = AudioDeviceStart(dev, proc)
-        guard st == noErr else { stop(); throw ConfigError("capture start failed (\(st))") }
+        let mix = self.mix, scratch = self.scratch
+        procID = try DeviceIO.startProc(dev, { _, _, _, out, _ in
+            DeviceIO.silence(out)
+            pipeline.pull(mix, scratch: scratch)
+        })
     }
 
     func stop() {
-        if let p = procID { AudioDeviceStop(dev, p); AudioDeviceDestroyIOProcID(dev, p); procID = nil }
+        if let p = procID { DeviceIO.stopProc(dev, p); procID = nil }
     }
 
     /// False if the driver wrote nothing since the previous call.
     func mixAdvanced() -> Bool {
-        let w = thb_shm_writes(shm); defer { lastWrites = w }
+        let w = mix.writes; defer { lastWrites = w }
         return w != lastWrites
     }
 
@@ -165,28 +143,47 @@ final class Capture {
     var latency: Double {
         Double(CA.u32(dev, kAudioDevicePropertyBufferFrameSize) ?? 0) / (CA.f64(dev, kAudioDevicePropertyNominalSampleRate) ?? 48000)
     }
+}
 
-    private static func silence(_ out: UnsafeMutablePointer<AudioBufferList>) {
+/// CoreAudio IOProc handling: starting and stopping them, and the virtual device's silent, input-off ones.
+enum DeviceIO {
+    /// Silence for an output buffer: adds nothing to the mix.
+    static func silence(_ out: UnsafeMutablePointer<AudioBufferList>) {
         for buf in UnsafeMutableAudioBufferListPointer(out) { if let d = buf.mData { memset(d, 0, Int(buf.mDataByteSize)) } }
     }
 
-    /// Runs a silent, input-off IOProc on `dev` for up to 1 s, calling `attempt` until it returns non-nil.
-    private static func startIOBriefly(_ dev: AudioObjectID, _ attempt: () -> OpaquePointer?) -> OpaquePointer? {
+    /// An IOProc on `dev` that runs `block` on its IO thread, with its input streams off, started. The error carries the
+    /// OSStatus of the step that failed.
+    static func startProc(_ dev: AudioObjectID, _ block: @escaping AudioDeviceIOBlock) throws -> AudioDeviceIOProcID {
         var proc: AudioDeviceIOProcID?
-        guard AudioDeviceCreateIOProcIDWithBlock(&proc, dev, nil, { _, _, _, out, _ in silence(out) }) == noErr, let proc else { return nil }
-        defer { AudioDeviceStop(dev, proc); AudioDeviceDestroyIOProcID(dev, proc) }
-        guard disableInputStreams(dev, proc) == noErr, AudioDeviceStart(dev, proc) == noErr else { return nil }
+        let created = AudioDeviceCreateIOProcIDWithBlock(&proc, dev, nil, block)
+        guard created == noErr, let proc else { throw ConfigError("IOProc create failed (\(created))") }
+        let inputs = disableInputStreams(dev, proc)
+        guard inputs == noErr else { stopProc(dev, proc); throw ConfigError("could not turn off input streams for the IOProc (\(inputs))") }
+        let started = AudioDeviceStart(dev, proc)
+        guard started == noErr else { stopProc(dev, proc); throw ConfigError("IOProc start failed (\(started))") }
+        return proc
+    }
+
+    static func stopProc(_ dev: AudioObjectID, _ proc: AudioDeviceIOProcID) {
+        AudioDeviceStop(dev, proc); AudioDeviceDestroyIOProcID(dev, proc)
+    }
+
+    /// Runs a silent, input-off IOProc on `dev` until `done` returns true, for up to 1 s. Throws if the IOProc cannot
+    /// start.
+    static func runBriefly(_ dev: AudioObjectID, until done: () -> Bool) throws {
+        let proc = try startProc(dev, { _, _, _, out, _ in silence(out) })
+        defer { stopProc(dev, proc) }
         for _ in 0..<20 {
             Thread.sleep(forTimeInterval: 0.05)
-            if let h = attempt() { return h }
+            if done() { return }
         }
-        return nil
     }
 
     /// By default the HAL hands every IOProc the device's input streams too, and that alone counts as recording
     /// (kAudioProcessPropertyIsRunningInput = 1, the orange indicator). Switch them all off for `proc`. The device as
     /// built has none; this only matters if a driver built with an input side is installed.
-    private static func disableInputStreams(_ dev: AudioObjectID, _ proc: AudioDeviceIOProcID) -> OSStatus {
+    static func disableInputStreams(_ dev: AudioObjectID, _ proc: AudioDeviceIOProcID) -> OSStatus {
         var a = addr(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput)
         var size: UInt32 = 0
         var st = AudioObjectGetPropertyDataSize(dev, &a, 0, nil, &size)

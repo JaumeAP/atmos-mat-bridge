@@ -57,17 +57,13 @@ enum DolbyFormats {
 final class Router: @unchecked Sendable {
     private let src: AudioObjectID
     private let tv: AudioObjectID?
-    private let offsets: [Int]          // source channel for FL FR FC LFE SL SR
-    private let shm: OpaquePointer
-    private let channels: Int
+    private let mix: FoldedMix
     private var unit: AudioUnit?
     private(set) var dest: AudioObjectID = 0
     private(set) var rate = 0.0
 
     // Render state (real-time thread only).
     private let ring: OpaquePointer     // interleaved stereo Float32
-    private let scratchFrames = 4096
-    private let floats: UnsafeMutablePointer<Float32>
     private let stereo: UnsafeMutablePointer<Float32>
     private var prefilling = true
     private var target = 0, window = 0
@@ -80,20 +76,13 @@ final class Router: @unchecked Sendable {
     /// converters show as a black screen). With the fallback (no log), the TV is free for Music's whole stereo tracks.
     private let tvWhenFree: () -> Bool
 
-    init(src: AudioObjectID, tv: AudioObjectID?, offsets: [Int], tvWhenFree: @escaping () -> Bool) throws {
-        self.src = src; self.tv = tv; self.offsets = offsets; self.tvWhenFree = tvWhenFree
-        var err = [CChar](repeating: 0, count: 256)
-        guard let h = thb_shm_open(&err, 256) else { throw ConfigError("virtual device: \(String(cString: err))") }
-        channels = Int(thb_shm_channels(h))
-        guard let mx = offsets.max(), mx < channels, offsets.count == 6 else {
-            thb_shm_close(h); throw ConfigError("the shared mix has \(channels) channels; need channel \((offsets.max() ?? 0) + 1)")
-        }
-        shm = h
+    init(src: AudioObjectID, tv: AudioObjectID?, format: UnsafePointer<thb_format>, sources: [Int], tvWhenFree: @escaping () -> Bool) throws {
+        self.src = src; self.tv = tv; self.tvWhenFree = tvWhenFree
+        mix = try FoldedMix.open(format: format, sources: sources, maxFrames: 4096)
         ring = thb_ring_create(192000 * 2 * 4)!   // 1 s at 192 kHz
-        floats = .allocate(capacity: scratchFrames * channels)
-        stereo = .allocate(capacity: scratchFrames * 2)
+        stereo = .allocate(capacity: mix.maxFrames * 2)
     }
-    deinit { stop(); thb_ring_destroy(ring); floats.deallocate(); stereo.deallocate(); thb_shm_close(shm) }
+    deinit { stop(); thb_ring_destroy(ring); stereo.deallocate() }
 
     /// Where the audio should go now: the TV while no other app holds it (or nowhere, see `tvWhenFree`), else the
     /// built-in speakers.
@@ -207,21 +196,12 @@ final class Router: @unchecked Sendable {
         if got < n { (out + got * 2).update(repeating: 0, count: (n - got) * 2) }
     }
 
-    /// Moves new frames from the driver's shared mix into the stereo ring, folding 5.1 down to stereo.
+    /// Moves new frames from the driver's shared mix into the stereo ring, folded to 5.1 and then to stereo.
     private func pull() {
         var lost: Int64 = 0
-        let fl = offsets[0], fr = offsets[1], fc = offsets[2], sl = offsets[4], sr = offsets[5], ch = channels
-        let k: Float32 = 0.70710678
-        while true {
-            let n = Int(thb_shm_read(shm, floats, Int32(scratchFrames), &lost))
-            if n == 0 { break }
+        while let (folded, n) = mix.next(&lost) {
             pulled.add(Int64(n), ordering: .relaxed)
-            for i in 0..<n {
-                let f = floats + i * ch
-                let c = f[fc] * k
-                stereo[2 * i] = max(-1, min(1, f[fl] + c + f[sl] * k))
-                stereo[2 * i + 1] = max(-1, min(1, f[fr] + c + f[sr] * k))
-            }
+            thb_fold_stereo(folded, stereo, Int32(n))
             _ = thb_ring_write_all(ring, stereo, n * 8)  // full ring (output stopped): drop
         }
     }
@@ -231,28 +211,27 @@ final class Router: @unchecked Sendable {
 /// (Writes alone don't say so: system sound services keep the device's IO running with silence.)
 final class SoundDetector {
     static let threshold: Float32 = 1e-4   // -80 dBFS
-    private let shm: OpaquePointer
+    private let shared: SharedRing
     private let frames = 4096
     private let buf: UnsafeMutablePointer<Float32>
     private let count: Int
 
     init?() {
-        var err = [CChar](repeating: 0, count: 256)
-        guard let h = thb_shm_open(&err, 256) else { return nil }
-        shm = h
-        count = frames * Int(thb_shm_channels(h))
+        guard let ring = try? SharedRing() else { return nil }
+        shared = ring
+        count = frames * ring.channels
         buf = .allocate(capacity: count)
         var lost: Int64 = 0
-        _ = thb_shm_read(h, buf, Int32(frames), &lost)   // start from now
+        _ = thb_shm_read(ring.handle, buf, Int32(frames), &lost)   // start from now
     }
-    deinit { buf.deallocate(); thb_shm_close(shm) }
+    deinit { buf.deallocate() }
 
     /// Since the last call: the largest sample magnitude, and how many frames arrived and how many were audible.
     func measure() -> (peak: Float32, audible: Int, frames: Int) {
         var lost: Int64 = 0, peak: Float32 = 0, audible = 0, total = 0
         let ch = count / frames
         while true {
-            let n = Int(thb_shm_read(shm, buf, Int32(frames), &lost))
+            let n = Int(thb_shm_read(shared.handle, buf, Int32(frames), &lost))
             if n == 0 { break }
             total += n
             for f in 0..<n {

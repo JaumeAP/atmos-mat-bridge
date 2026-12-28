@@ -1,12 +1,15 @@
 #!/bin/zsh
 # Builds the "MATBridge" virtual audio device: BlackHole v0.7.3 (GPL-3.0, github.com/ExistentialAudio/BlackHole)
-# with 6 channels at 48/96/192 kHz (MATBridge runs it at its --rate, 48 kHz by default), and
+# with 16 channels (enough for 9.1.6; Sources/CTrueHD/include/formats.h) at 48/96/192 kHz (MATBridge runs it at its
+# --rate, 48 kHz by default), and
 # driver/reported-output-latency.patch, which makes the device tell apps
 # how late its audio is actually heard (so video players delay the picture to match), without adding any delay,
 # driver/shared-memory-mix.patch, which publishes the output mix in shared memory (Sources/CTrueHD/
 # matbridge_shm.h) so MATBridge never opens the device's input side (no microphone indicator or permission), and
 # driver/hdmi-passthrough.patch, which makes the device report HDMI and list the TV's Dolby formats (copied there by
 # MATBridge), so Apple Music passes Dolby Atmos through to the TV even when macOS sees the TV as DisplayPort.
+# driver/channel-labels.patch labels only channels 1-6 as speakers: the rest mean what the render format says, and
+# BlackHole's own labels for them send 7.1 and Atmos audio from ordinary apps to the wrong channels.
 # The device is output-only (kDevice_HasInput=false): coreaudiod runs a microphone permission check for every app that
 # plays to a device with input streams, so BlackHole's loopback input made Chrome ask for the microphone before playing.
 #
@@ -40,6 +43,7 @@ git -C "$src" reset -q --hard "$tag^{commit}"
 git -C "$src" apply "$PWD/driver/reported-output-latency.patch"
 git -C "$src" apply "$PWD/driver/shared-memory-mix.patch"
 git -C "$src" apply "$PWD/driver/hdmi-passthrough.patch"
+git -C "$src" apply "$PWD/driver/channel-labels.patch"
 # The device icon (icon/make-icon.sh regenerates it from icon/matbridge.svg); replaces BlackHole's, same file name.
 cp "$PWD/driver/MATBridge.icns" "$src/BlackHole/BlackHole.icns"
 
@@ -62,7 +66,7 @@ xcodebuild -quiet \
   kPlugIn_BundleID=\"'$bundle'\"
   kPlugIn_Icon=\"BlackHole.icns\"
   kManufacturer_Name=\"MATBridge\"
-  kNumber_Of_Channels=6
+  kNumber_Of_Channels=16
   kSampleRates=48000,96000,192000
   kReported_Output_Latency_Us='$latency_us
 
@@ -75,4 +79,4 @@ else
   codesign --force --options runtime --timestamp --sign "$identity" "$root/MATBridge.driver"
 fi
 codesign --verify --strict --verbose=1 "$root/MATBridge.driver"
-echo "built $root/MATBridge.driver (6ch, reports ${latency_ms} ms output latency, signed: $identity)"
+echo "built $root/MATBridge.driver (16ch, reports ${latency_ms} ms output latency, signed: $identity)"

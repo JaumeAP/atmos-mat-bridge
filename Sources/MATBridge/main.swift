@@ -30,6 +30,9 @@ case "status":
 case "devices":
     Recovery.listDevices()
 
+case "formats":
+    listFormats()
+
 case "worker":
     logPrefix = " [worker \(getpid())]"
     let bridge: Bridge
