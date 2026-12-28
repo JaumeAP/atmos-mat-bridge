@@ -27,7 +27,6 @@ size_t thb_ring_skip(thb_ring *r, size_t len);
 #define THB_AC3_BURST_BYTES 6144
 #define THB_AC3_BURST_FRAMES 1536
 #define THB_AC3_BIT_RATE 640000  // the most AC-3 allows
-#define THB_CHANNELS THB_FOLD_CHANNELS  // FL FR FC LFE SL SR ("5.1(side)")
 
 typedef enum { THB_CODEC_TRUEHD = 0, THB_CODEC_AC3 = 1 } thb_codec;
 

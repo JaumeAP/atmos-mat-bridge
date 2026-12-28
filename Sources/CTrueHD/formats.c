@@ -37,12 +37,12 @@ static const thb_format kFormats[] = {
     {"9.1.6", 16, {L, R, C, LFE, LS, RS, LB, RB, LW, RW, TFL, TFR, TSL, TSR, TBL, TBR}},
 };
 
-const thb_format *thb_format_at(int index) {
+const thb_format *THB_NULLABLE thb_format_at(int index) {
     int count = (int)(sizeof kFormats / sizeof kFormats[0]);
     return index >= 0 && index < count ? &kFormats[index] : NULL;
 }
 
-const thb_format *thb_format_named(const char *name) {
+const thb_format *THB_NULLABLE thb_format_named(const char *name) {
     const thb_format *f;
     for (int i = 0; (f = thb_format_at(i)); i++) if (strcmp(f->name, name) == 0) return f;
     return NULL;
@@ -59,5 +59,17 @@ void thb_format_fold(const thb_format *f, const int *map, const float *src, int 
             if (g == 0) continue;
             for (int i = 0; i < frames; i++) dst[i * THB_FOLD_CHANNELS + o] += g * src[i * stride + map[c]];
         }
+    }
+}
+
+// Clamps like the Swift max(-1, min(1, v)) it replaces: NaN comes out as 1.
+static float clamp1(float v) { return v < -1 ? -1 : (v < 1 ? v : 1); }
+
+void thb_fold_stereo(const float *fold, float *dst, int frames) {
+    for (int i = 0; i < frames; i++) {
+        const float *f = fold + i * THB_FOLD_CHANNELS;
+        const float c = f[2] * M3;
+        dst[2 * i] = clamp1(f[0] + c + f[4] * M3);
+        dst[2 * i + 1] = clamp1(f[1] + c + f[5] * M3);
     }
 }

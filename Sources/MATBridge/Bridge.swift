@@ -159,7 +159,7 @@ final class Bridge {
             let p = try Pipeline(codec: config.codec, rate: config.rate, targetMs: config.targetMs)
             p.mute = config.mute
             var cap: Capture?
-            if let src { cap = try Capture(dev: src, format: config.format, sources: config.sources); capture = cap }  // validates before the TV is touched
+            if let src { cap = try Capture(dev: src, format: config.format(), sources: config.sources()); capture = cap }  // validates before the TV is touched
             let tv = try TVSender(dev: tvDev, codec: config.codec)
             sender = tv
             try tv.acquire(pipeline: p)
@@ -181,8 +181,9 @@ final class Bridge {
             mode = .active; activatedOnce = true; lastFailure = ""; lastOutCallbacks = -1; lastCapCallbacks = -1; stalledTicks = 0
             if testData == nil { statsLevel = LevelMeter() }
             let inMs = (cap?.latency ?? 0) * 1000, outMs = tv.latency * 1000
+            let renderFormat = try config.format()
             log(String(format: "ACTIVE: %@ -> %@ -> '%@'. Latency: capture %.1f + pipeline %.0f (+ encoder burst grouping, included) + TV output %.1f = %.0f ms, plus the soundbar's own decode delay",
-                       src.map { "'\(CA.name($0))' (\(formatName(config.format)))" } ?? "test file", config.codec.describe(rate: config.rate), CA.name(tvDev), inMs, config.targetMs, outMs, inMs + config.targetMs + outMs))
+                       src.map { "'\(CA.name($0))' (\(formatName(renderFormat)))" } ?? "test file", config.codec.describe(rate: config.rate), CA.name(tvDev), inMs, config.targetMs, outMs, inMs + config.targetMs + outMs))
             if let src {
                 let rep = (Double(CA.u32(src, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput) ?? 0)
                     + Double(CA.u32(src, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput) ?? 0)) / Double(config.rate) * 1000
@@ -340,7 +341,7 @@ final class Bridge {
     private func startRouter() {
         guard router == nil, testData == nil, let src = Capture.findDevice() else { return }
         do {
-            let r = try Router(src: src, tv: findTV(), format: config.format, sources: config.sources,
+            let r = try Router(src: src, tv: findTV(), format: config.format(), sources: config.sources(),
                                tvWhenFree: { [weak self] in !(self?.watchingFormats ?? false) })
             router = r
             r.check()

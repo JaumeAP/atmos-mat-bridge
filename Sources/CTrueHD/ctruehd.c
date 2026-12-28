@@ -203,12 +203,12 @@ int thb_enc_push(thb_enc *e, const int32_t *in, int frames) {
         if (e->filled == 0 && (ret = av_frame_make_writable(e->frame)) < 0) return ret;
         int n = e->frame_size - e->filled;
         if (n > frames) n = frames;
-        for (int c = 0; c < THB_CHANNELS; c++) {
+        for (int c = 0; c < THB_FOLD_CHANNELS; c++) {
             int32_t *dst = (int32_t *)e->frame->extended_data[c] + e->filled;
             const int32_t *src = in + c;
-            for (int i = 0; i < n; i++) dst[i] = src[i * THB_CHANNELS];
+            for (int i = 0; i < n; i++) dst[i] = src[i * THB_FOLD_CHANNELS];
         }
-        in += n * THB_CHANNELS; frames -= n; e->filled += n;
+        in += n * THB_FOLD_CHANNELS; frames -= n; e->filled += n;
         if (e->filled == e->frame_size) {
             e->frame->pts = e->pts;
             e->pts += e->frame_size;

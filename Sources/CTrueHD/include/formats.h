@@ -7,6 +7,20 @@
 #define THB_SOURCE_CHANNELS 16  // the virtual device's channels: enough for the widest format, 9.1.6
 #define THB_FOLD_CHANNELS 6     // FL FR FC LFE SL SR
 
+// Clang imports the pointers as non-optional unless annotated (the block below), and the lookups as optional. Other
+// compilers ignore the annotations.
+#if defined(__clang__)
+#define THB_NULLABLE _Nullable
+#define THB_ASSUME_NONNULL_BEGIN _Pragma("clang assume_nonnull begin")
+#define THB_ASSUME_NONNULL_END _Pragma("clang assume_nonnull end")
+#else
+#define THB_NULLABLE
+#define THB_ASSUME_NONNULL_BEGIN
+#define THB_ASSUME_NONNULL_END
+#endif
+
+THB_ASSUME_NONNULL_BEGIN
+
 typedef struct {
     const char *name;
     // Position in the room, as in ETSI TS 103 420: x -1 left ... 1 right, y -1 back ... 1 front, z -1 floor ... 1 ceiling.
@@ -21,9 +35,9 @@ typedef struct {
 } thb_format;
 
 // The formats in a fixed order; NULL past the last one.
-const thb_format *thb_format_at(int index);
+const thb_format *THB_NULLABLE thb_format_at(int index);
 // NULL if `name` is not one of them.
-const thb_format *thb_format_named(const char *name);
+const thb_format *THB_NULLABLE thb_format_named(const char *name);
 // The speaker that channel `channel` (0-based, below f->channels) of the format feeds.
 const thb_speaker *thb_format_speaker(const thb_format *f, int channel);
 
@@ -31,5 +45,10 @@ const thb_speaker *thb_format_speaker(const thb_format *f, int channel);
 // holds channel c of the format. L R C LFE Ls Rs go through unchanged, bit for bit, when the other channels are silent.
 // The sum can exceed full scale; the caller clamps. Real-time safe.
 void thb_format_fold(const thb_format *f, const int *map, const float *src, int stride, float *dst, int frames);
+// The 5.1 fold (THB_FOLD_CHANNELS interleaved, as thb_format_fold writes it) down to interleaved stereo:
+// L + C * M3 + Ls * M3 and R + C * M3 + Rs * M3, M3 = -3 dB, each clamped to [-1, 1]. Real-time safe.
+void thb_fold_stereo(const float *fold, float *dst, int frames);
+
+THB_ASSUME_NONNULL_END
 
 #endif

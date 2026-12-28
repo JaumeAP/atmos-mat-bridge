@@ -78,9 +78,7 @@ final class Router: @unchecked Sendable {
 
     init(src: AudioObjectID, tv: AudioObjectID?, format: UnsafePointer<thb_format>, sources: [Int], tvWhenFree: @escaping () -> Bool) throws {
         self.src = src; self.tv = tv; self.tvWhenFree = tvWhenFree
-        var err = [CChar](repeating: 0, count: 256)
-        guard let h = thb_shm_open(&err, 256) else { throw ConfigError("virtual device: \(String(cString: err))") }
-        mix = try FoldedMix(h, format, sources: sources, maxFrames: 4096)
+        mix = try FoldedMix.open(dev: src, format: format, sources: sources, maxFrames: 4096)
         ring = thb_ring_create(192000 * 2 * 4)!   // 1 s at 192 kHz
         stereo = .allocate(capacity: mix.maxFrames * 2)
     }
@@ -201,15 +199,9 @@ final class Router: @unchecked Sendable {
     /// Moves new frames from the driver's shared mix into the stereo ring, folded to 5.1 and then to stereo.
     private func pull() {
         var lost: Int64 = 0
-        let k: Float32 = 0.70710678
         while let (folded, n) = mix.next(&lost) {
             pulled.add(Int64(n), ordering: .relaxed)
-            for i in 0..<n {
-                let f = folded + i * encChannels   // FL FR FC LFE SL SR
-                let c = f[2] * k
-                stereo[2 * i] = max(-1, min(1, f[0] + c + f[4] * k))
-                stereo[2 * i + 1] = max(-1, min(1, f[1] + c + f[5] * k))
-            }
+            thb_fold_stereo(folded, stereo, Int32(n))
             _ = thb_ring_write_all(ring, stereo, n * 8)  // full ring (output stopped): drop
         }
     }
