@@ -18,3 +18,8 @@ One line per finding, its file first. The next change of that file fixes it.
 - `Sources/MATBridge/Support.swift`: the default channel mapping no longer follows the Audio MIDI Setup order and logs nothing, so a reordered device routes silently. Fix: log the device's channel labels at start when the first six are not L R C LFE Ls Rs.
 - `Sources/MATBridge/FoldedMix.swift`: SharedRing exposes its raw `handle`, so callers still call the C functions on it; only `channels` is wrapped. Fix: make `handle` private and add `rate`, `writes` and `read(into:maxFrames:lost:)`.
 - `Sources/MATBridge/FoldedMix.swift`: in openStartingIO the tolerated case (ring missing) reads backwards, and the bare `catch {}` looks like it swallows every error. Fix: `catch let error as SharedRingError where error.missing {}`, then `catch { throw ConfigError(...) }`.
+- `Sources/MATBridge/Router.swift`: SoundDetector takes the peak over all ring channels, while Router and Capture forward only `sources` folded to 5.1, so with a wrong --format a dropped channel still triggers the take-back. Fix: measure the folded frames of a FoldedMix.
+- `Sources/MATBridge/Bridge.swift`: routerError is cleared only when a Router opens, so the next hand-off failing with the same error logs nothing. Fix: clear it first in stopRouter().
+- `Sources/MATBridge/Devices.swift`: a Capture start error no longer says "capture". Fix: wrap the DeviceIO.startProc error in Capture.start.
+- `Sources/CTrueHD/ctruehd.c`: thb_shm_open sets errno only when shm_open or the owner check fails, so SharedRingError.missing reads a stale errno on the other failures. Fix: set errno on those paths.
+- `Tests/formats_test.c`: no test calls thb_fold_stereo. Fix: add one with one-hot gains per channel and the clamp at both ends.

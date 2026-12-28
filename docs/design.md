@@ -13,7 +13,7 @@ that never touches a microphone.
 **Design:** the device has no input side. The driver publishes its output mix in shared memory, and MATBridge reads
 it from an output-only IOProc on the device. The pieces are `driver/shared-memory-mix.patch`,
 `kDevice_HasInput=false` in `scripts/build-driver.sh`, `Sources/CTrueHD/matbridge_shm.h` (the layout both sides
-share), `thb_shm_*` in `Sources/CTrueHD/ctruehd.c` and `Capture` in `Sources/MATBridge/Devices.swift`.
+share), `thb_shm_*` in `Sources/CTrueHD/ctruehd.c` and `SharedRing` and `FoldedMix` in `Sources/MATBridge/FoldedMix.swift`.
 
 ## What counts as recording
 

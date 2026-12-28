@@ -1,6 +1,6 @@
 # Tests still to run on a Mac with the driver installed
 
-This branch is not merged. The following was checked only by code reading, a C test suite (scripts/test.sh, 349 checks)
+The following was checked only by code reading, a C test suite (scripts/test.sh, 349 checks)
 and a Swift typecheck against the C header. Nothing was run on a real device.
 
 1. Full build: `swift build` with Homebrew FFmpeg. CTrueHD/ctruehd.c was not compiled here (FFmpeg headers missing).
