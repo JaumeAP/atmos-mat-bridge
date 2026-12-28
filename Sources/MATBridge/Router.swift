@@ -93,12 +93,6 @@ final class Router: @unchecked Sendable {
         return CA.builtInOutput()
     }
 
-    /// Main queue, from the bridge's tick. Switches to the shared mix the driver replaced, if it did: output stops for
-    /// that swap only, and `check` restarts it.
-    func refreshRing() {
-        mix.remap(beforeSwap: { self.stopUnit() })
-    }
-
     /// (Re)starts output if the destination or the virtual device's rate changed. Call on the main queue.
     func check() {
         let want = wantedDest() ?? 0
@@ -217,26 +211,28 @@ final class Router: @unchecked Sendable {
 /// (Writes alone don't say so: system sound services keep the device's IO running with silence.)
 final class SoundDetector {
     static let threshold: Float32 = 1e-4   // -80 dBFS
-    private let ring: SharedMix
+    private let shm: OpaquePointer
     private let frames = 4096
-    private let buf: UnsafeMutablePointer<Float32>   // frames of up to SharedMix.maxChannels
+    private let buf: UnsafeMutablePointer<Float32>
+    private let count: Int
 
     init?() {
-        guard let r = SharedMix.attach() else { return nil }
-        ring = r
-        buf = .allocate(capacity: frames * SharedMix.maxChannels)
+        var err = [CChar](repeating: 0, count: 256)
+        guard let h = thb_shm_open(&err, 256) else { return nil }
+        shm = h
+        count = frames * Int(thb_shm_channels(h))
+        buf = .allocate(capacity: count)
+        var lost: Int64 = 0
+        _ = thb_shm_read(h, buf, Int32(frames), &lost)   // start from now
     }
-    deinit { buf.deallocate() }
-
-    /// Main queue, from the bridge's tick and the level meter. Switches to the ring the driver replaced, if it did.
-    func refresh() { ring.remap(beforeSwap: {}) }
+    deinit { buf.deallocate(); thb_shm_close(shm) }
 
     /// Since the last call: the largest sample magnitude, and how many frames arrived and how many were audible.
     func measure() -> (peak: Float32, audible: Int, frames: Int) {
         var lost: Int64 = 0, peak: Float32 = 0, audible = 0, total = 0
-        let ch = ring.channels
+        let ch = count / frames
         while true {
-            let n = ring.read(buf, frames, &lost)
+            let n = Int(thb_shm_read(shm, buf, Int32(frames), &lost))
             if n == 0 { break }
             total += n
             for f in 0..<n {
@@ -268,7 +264,6 @@ final class LevelMeter {
     deinit { timer?.invalidate() }
 
     private func poll() {
-        detector.refresh()
         let m = detector.measure()
         peak = max(peak, m.peak); audible += m.audible; frames += m.frames
     }
