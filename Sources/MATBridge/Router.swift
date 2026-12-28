@@ -211,10 +211,14 @@ final class Router: @unchecked Sendable {
 /// (Writes alone don't say so: system sound services keep the device's IO running with silence.)
 final class SoundDetector {
     static let threshold: Float32 = 1e-4   // -80 dBFS
-    private let shm: OpaquePointer
+    private var shm: OpaquePointer
     private let frames = 4096
-    private let buf: UnsafeMutablePointer<Float32>
-    private let count: Int
+    private var buf: UnsafeMutablePointer<Float32>
+    private var count: Int
+    // The driver replaces the ring (unlinks it, then creates it anew) when it starts with another channel count. An old
+    // mapping then never gets new frames, so a ring whose writes stop moving for a second is opened again.
+    private var writes: UInt64
+    private var writesMoved = Date()
 
     init?() {
         var err = [CChar](repeating: 0, count: 256)
@@ -222,13 +226,30 @@ final class SoundDetector {
         shm = h
         count = frames * Int(thb_shm_channels(h))
         buf = .allocate(capacity: count)
+        writes = thb_shm_writes(h)
         var lost: Int64 = 0
         _ = thb_shm_read(h, buf, Int32(frames), &lost)   // start from now
     }
     deinit { buf.deallocate(); thb_shm_close(shm) }
 
+    /// Maps the ring the driver has now, starting from now. Keeps the old mapping if there is no ring.
+    private func reopen() {
+        var err = [CChar](repeating: 0, count: 256)
+        guard let h = thb_shm_open(&err, 256) else { return }
+        thb_shm_close(shm)
+        shm = h
+        let n = frames * Int(thb_shm_channels(h))
+        if n != count { buf.deallocate(); buf = .allocate(capacity: n); count = n }
+        writes = thb_shm_writes(h)
+        var lost: Int64 = 0
+        _ = thb_shm_read(h, buf, Int32(frames), &lost)
+    }
+
     /// Since the last call: the largest sample magnitude, and how many frames arrived and how many were audible.
     func measure() -> (peak: Float32, audible: Int, frames: Int) {
+        let w = thb_shm_writes(shm)
+        if w != writes { writes = w; writesMoved = Date() }
+        else if Date().timeIntervalSince(writesMoved) > 1 { reopen(); writesMoved = Date() }
         var lost: Int64 = 0, peak: Float32 = 0, audible = 0, total = 0
         let ch = count / frames
         while true {

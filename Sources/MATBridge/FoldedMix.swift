@@ -43,7 +43,7 @@ final class FoldedMix {
         let n = Int(format.pointee.channels), last = sources.max() ?? 0
         do {
             guard sources.count == n else { throw ConfigError("\(formatName(format)) needs \(n) channels, not \(sources.count)") }
-            guard last < channels else { throw ConfigError("the shared mix has \(channels) channels; need channel \(last + 1). Rebuild the driver: scripts/build-driver.sh, scripts/install-driver.sh") }
+            guard last < channels else { throw ConfigError("the shared mix has \(channels) channels; need channel \(last + 1). Start the virtual device's IO (play to it), or rebuild the driver if it still says so: scripts/build-driver.sh, scripts/install-driver.sh") }
         } catch {
             thb_shm_close(shm)
             throw error
